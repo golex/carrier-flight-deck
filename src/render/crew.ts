@@ -7,10 +7,13 @@ import { tokens } from './tokens'
 /** Hand signals shown as a small glyph at the top-left of a person while the signal is given. */
 export const SIGNALS: { glyph: string; label: string }[] = [
   { glyph: '👋', label: 'Director signalling a pilot' },
-  { glyph: '☝️', label: 'Arm overhead: engine start, JBD, wire clear' },
-  { glyph: '👍', label: 'Ready: hook-up crew and final checkers' },
-  { glyph: '🙌', label: 'Shooter: final turn-up to full power' },
-  { glyph: '🫡', label: 'Salute: plane captain, then the pilot' },
+  { glyph: '☝️', label: 'Engine start, JBD, cat ready or wire clear' },
+  { glyph: '📋', label: 'Weight board shown for confirmation' },
+  { glyph: '🟢', label: 'Bow or angle safety reports the path clear' },
+  { glyph: '🪝', label: 'Shooter signals take tension' },
+  { glyph: '👍', label: 'Topside, Center Deck and final checkers ready' },
+  { glyph: '🙌', label: 'Shooter calls for power or deck edge signals final ready' },
+  { glyph: '🫡', label: 'Plane captain, pilot or shooter saluting' },
   { glyph: '👉', label: 'Point: the next director has the jet; the shooter: launch' },
   { glyph: '👇', label: 'Deck edge: fire' },
   { glyph: '🙅', label: 'Checker: suspend, arms crossed' },
@@ -25,6 +28,12 @@ export function signalGlyph(role: CrewRole, action: CrewAction): string | null {
   switch (action) {
     case 'direct':
       return yellow ? '👋' : '☝️'
+    case 'clear':
+      return '🟢'
+    case 'weight-board':
+      return '📋'
+    case 'take-tension':
+      return '🪝'
     case 'thumbs-up':
       return '👍'
     case 'hands-up':

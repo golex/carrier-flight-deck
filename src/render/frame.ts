@@ -119,5 +119,5 @@ export interface FxIndex {
   wireUp: EdgeFx[]; wireDown: EdgeFx[]
   oldSkids: { x: number; y: number; heading: number }[]  // 30 pre-seeded marks
 }
-export type CatWord = 'SAFE' | 'SPOT' | 'TENSION' | 'FINAL' | 'SHOT' | 'RETRACT' | 'SECURED'
+export type CatWord = 'SAFE' | 'SPOT' | 'TENSION' | 'FINAL' | 'SUSPEND' | 'SHOT' | 'RETRACT' | 'SECURED'
 export interface CatStatus { word: CatWord | null; countdown: number | null }

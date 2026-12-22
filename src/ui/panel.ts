@@ -270,6 +270,7 @@ export function mountUI(d: UIDeps) {
   // ---------- keyboard ----------
   window.addEventListener('keydown', e => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+    if (e.target instanceof HTMLElement && e.target.matches('summary') && e.key === ' ') return
     if (e.key === ' ') {
       e.preventDefault()
       clock.toggle()
@@ -292,6 +293,19 @@ export function mountUI(d: UIDeps) {
   })
 
   // ---------- refresh ----------
+  // Keep an expanded explanation open as its entry moves down the ticker.
+  const entries = new Map(timeline.events.map(ev => {
+    const li = el('li', `tick tick-${ev.kind}`)
+    li.append(el('span', 'mono tick-t', fmtTime(ev.t)))
+    if (ev.detail) {
+      const details = el('details', 'tick-text')
+      details.append(el('summary', '', ev.text), el('p', '', ev.detail))
+      li.append(details)
+    } else {
+      li.append(el('span', 'tick-text', ev.text))
+    }
+    return [ev, li]
+  }))
   let lastEventT = -1
   let lastPhaseId = ''
   let lastCountT = -1
@@ -357,10 +371,8 @@ export function mountUI(d: UIDeps) {
           .slice()
           .reverse()
           .map((ev, i) => {
-            const li = el('li', `tick tick-${ev.kind}${i === 0 ? ' newest' : ''}`)
-            const tm = el('span', 'mono tick-t', fmtTime(ev.t))
-            const tx = el('span', 'tick-text', ev.text)
-            li.append(tm, tx)
+            const li = entries.get(ev)!
+            li.classList.toggle('newest', i === 0)
             return li
           }),
       )

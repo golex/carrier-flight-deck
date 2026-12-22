@@ -213,6 +213,7 @@ export function catStatusAt(fxi: FxIndex, jets: JetSample[], eq: EquipmentKeyfra
     if (w.cat === cat && endsInShot(fxi, w)) countdown = Math.max(0, w.t1 - t)
   }
   if (jet) {
+    if (jet.suspended) return { word: 'SUSPEND', countdown: null }
     if (jet.status === 'shot') return { word: 'SHOT', countdown: null }
     if (jet.status === 'salute') return { word: 'FINAL', countdown }
     if (jet.status === 'tension') return { word: 'TENSION', countdown }

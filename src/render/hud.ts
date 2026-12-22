@@ -46,7 +46,7 @@ export function drawCatTags(f: Frame, g: DeckGeometry): void {
     if (word === 'SAFE' && !shotNear(f, c.id as CatId)) word = null
     const segs: { text: string; color: string }[] = [{ text: head, color: ink }]
     if (word) {
-      const hot = word === 'TENSION' || word === 'FINAL'
+      const hot = word === 'TENSION' || word === 'FINAL' || word === 'SUSPEND'
       segs.push({ text: ' · ', color: ink })
       segs.push({ text: word + countdownText(st.countdown), color: hot ? warn : ink })
     }

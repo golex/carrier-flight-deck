@@ -647,11 +647,20 @@ export function drawDeckFxOver(f: Frame): void {
     if (g12 > 0) {
       for (const w of tensionAt(fxi, t)) {
         const s = sampleOf(f, w.id)
-        if (!s || !s.power) continue
+        if (!s || !s.power || s.suspended) continue
         const col = cssVar(s.power === 2 ? '--beacon-amber' : '--beacon-green') || (s.power === 2 ? '#ffb000' : '#39d353')
         const c = catOf(w.cat)
         const p = towardTrack(c.iccs, c, 5)
         light(ctx, p, 1.25, 5, col, g12 * A)
+      }
+      // Local suspend light stays on through the reset, independent of Pri-Fly's beacon.
+      for (const { s } of f.jets) {
+        if (!s?.suspended) continue
+        const cat = catOfJet(fxi, s, t)
+        if (!cat) continue
+        const pulse = f.reduced || Math.floor(t * 2) % 2 === 0 ? 1 : 0.35
+        const c = catOf(cat)
+        light(ctx, towardTrack(c.deckEdge, c, 6), 2, 9, cssVar('--beacon-red'), pulse * g12 * A)
       }
     }
 
@@ -855,6 +864,7 @@ export function drawExhaust(ctx: CanvasRenderingContext2D, spec: SilhouetteSpec,
     ctx.globalCompositeOperation = 'lighter'
     ctx.globalAlpha = A
     for (const ny of [-1.9, 1.9]) {
+      if (ny > 0 && s.rightBurnerOut) continue
       if (spr) {
         ctx.save()
         ctx.translate(x0, ny)

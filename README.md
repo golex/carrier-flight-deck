@@ -15,6 +15,7 @@ npm install
 npm run dev          # http://localhost:5173
 npm run build        # dist/ (index.html + about.html)
 npm run typecheck
+npm test             # launch signals, handoffs and the cat 3 suspend / retry
 ```
 
 Deep links for testing: `?t=900&view=wires&zoom=2&nointro=1` (views: deck, bow, waist, wires, island, pattern; key 6 = whole pattern).

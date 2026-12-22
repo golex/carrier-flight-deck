@@ -27,6 +27,8 @@ export class AircraftBuilder {
   hook = false
   launchBar = false
   power: 0 | 1 | 2 = 0
+  rightBurnerOut = false
+  suspended = false
   /** control hand-offs (any order; sorted and de-duplicated in build()) */
   readonly control: ControlChange[] = []
 
@@ -65,6 +67,8 @@ export class AircraftBuilder {
       hook: this.hook,
       launchBar: this.launchBar,
       power: this.power,
+      rightBurnerOut: this.rightBurnerOut,
+      suspended: this.suspended,
     })
     return this
   }
@@ -79,12 +83,14 @@ export class AircraftBuilder {
     return this.key(this.t + seconds)
   }
 
-  set(patch: Partial<{ status: AircraftStatus; wings: WingState; hook: boolean; launchBar: boolean; power: 0 | 1 | 2 }>): this {
+  set(patch: Partial<Omit<AircraftKeyframe, 't' | keyof Pose>>): this {
     if (patch.status !== undefined) this.status = patch.status
     if (patch.wings !== undefined) this.wings = patch.wings
     if (patch.hook !== undefined) this.hook = patch.hook
     if (patch.launchBar !== undefined) this.launchBar = patch.launchBar
     if (patch.power !== undefined) this.power = patch.power
+    if (patch.rightBurnerOut !== undefined) this.rightBurnerOut = patch.rightBurnerOut
+    if (patch.suspended !== undefined) this.suspended = patch.suspended
     return this
   }
 

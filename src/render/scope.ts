@@ -97,7 +97,7 @@ function typeLetter(t: AircraftType): string {
 }
 
 const CAT_ABBR: Record<CatWord, string> = {
-  SAFE: 'SAFE', SPOT: 'SPOT', TENSION: 'TENS', FINAL: 'FINL', SHOT: 'SHOT', RETRACT: 'RETR', SECURED: 'SECD',
+  SAFE: 'SAFE', SPOT: 'SPOT', TENSION: 'TENS', FINAL: 'FINL', SUSPEND: 'SUSP', SHOT: 'SHOT', RETRACT: 'RETR', SECURED: 'SECD',
 }
 
 /** Bolter / wave-off rising edges (from the FX index when lane C has filled it, else straight from the tracks). */

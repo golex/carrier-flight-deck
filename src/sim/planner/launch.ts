@@ -3,7 +3,7 @@ import type { AircraftKeyframe, Vec2 } from '../types'
 import { DECK, cat as catOf, slot as slotOf } from '../../data/deck'
 import { dist, headingTo, offset, pathLength, taxiPath } from '../track'
 import { LAUNCHERS, PARKED, T_FIRST_SHOT, T_START_GO, type LaunchSlot } from './scenario'
-import { AircraftBuilder, CrewBuilder, TAXI_SPEED, WING_FOLD_S, rel } from './toolkit'
+import { AircraftBuilder, CrewBuilder, RUN_SPEED, TAXI_SPEED, WING_FOLD_S, rel } from './toolkit'
 import { zoneOf, type World } from './world'
 
 /**
@@ -41,6 +41,7 @@ const APPROACH_SPEED = 5 // ft/s from the queue over the lowered JBD into the wy
 const SHOT_CLEAR_S = 3 // a neighbouring jet moves only once the previous shot has gone
 const ARM_S = 30 // §4.1 step 13: arming 30-60 s
 const DIRECTOR_CAP = 10 // per fly zone: 2-4 stationary directors per taxi (§1.15 director chain)
+const HANDOVER_LEAD = 21 // after Topside clears the nose, before turn-up
 
 interface CatCrew {
   cat: Catapult
@@ -250,7 +251,7 @@ function fireCat(ab: AircraftBuilder, cat: Catapult, S: number, heavy: boolean):
 
 /**
  * The catapult crew's choreography around one shot at time S (§4.1 steps 14-33).
- * 'abort' stops at S-9 with a suspend; 'rerun' starts from the tensioned jet at S-30.
+ * 'abort' breaks off at S-9. The re-run repeats the checks with the JBD still up.
  */
 function catCrewSequence(cc: CatCrew, pc: PairCrew, S: number, mode: 'full' | 'abort' | 'rerun'): void {
   const cat = cc.cat
@@ -262,9 +263,6 @@ function catCrewSequence(cc: CatCrew, pc: PairCrew, S: number, mode: 'full' | 'a
     // TSPO and holdback at the nose gear during hook-up, then clear and crouched
     cc.tspo.holdUntil(S - 56).walkTo(rel(A, 2, 0))
     cc.tspo.act('hookup', back)
-    cc.tspo.holdUntil(S - 31).act('thumbs-up', back) // launch bar in the shuttle, holdback set
-    cc.tspo.holdUntil(S - 26).walkTo(rel(A, 5, side * 27))
-    cc.tspo.act('watch', back)
     cc.holdback.holdUntil(S - 56).walkTo(rel(A, -3, 2))
     cc.holdback.act('hookup', cat.heading)
     cc.holdback.holdUntil(S - 38).walkTo(rel(A, -8, side * 28))
@@ -276,37 +274,51 @@ function catCrewSequence(cc: CatCrew, pc: PairCrew, S: number, mode: 'full' | 'a
     // JBD raised once the tail clears the arc
     cc.jbdOp.holdUntil(S - 44).act('direct')
     cc.jbdOp.holdUntil(S - 38).act('watch')
-    // deck-edge: first ready, tension
-    cc.deckEdge.holdUntil(S - 33).act('direct')
-    cc.deckEdge.holdUntil(S - 24).act('watch')
-    // checkers stand aft and outboard
+    // Checkers in position before the hook signal.
     for (const [chk, cs] of [[cc.checkers[0], 1], [cc.checkers[1], -1]] as const) {
-      chk.holdUntil(S - 30).walkTo(rel(A, -28, cs * 35))
+      chk.arriveAt(rel(A, -28, cs * 35), S - 33)
       chk.act('check', cat.heading)
     }
   }
-  // cat director passes control to the shooter (a point at the shooter) and moves laterally clear
-  cc.director.holdUntil(S - 32).act('pass', headingTo(cc.director.pos, cat.shooterPos))
-  cc.director.holdUntil(S - 30).walkTo(rel(A, 20, -side * 28))
+
+  // Center Deck selects this cat's circuit and checks the setting against the panel below.
+  // The tightest changeover between the two waist cats is 35 s.
+  pc.centerdeck.holdUntil(S - 34).act('check', headingTo(pc.centerdeck.pos, A))
+  pc.safety.holdUntil(S - 33).act('clear')
+  cc.deckEdge.holdUntil(S - 32).act('direct') // one finger: cat ready
+  pc.centerdeck.holdUntil(S - 32).act('watch')
+  pc.shooter.arriveAt(cat.shooterPos, S - 30, RUN_SPEED).act('take-tension', back)
+  pc.shooter.holdUntil(S - 28).act('watch')
+  cc.deckEdge.holdUntil(S - 28).act('watch')
+
+  // Topside checks the loaded holdback under tension, then runs clear. The director
+  // keeps the jet until the pass, even though the shooter called for tension.
+  cc.tspo.holdUntil(S - 28).act('check', back)
+  cc.tspo.holdUntil(S - 26).walkTo(rel(A, 5, side * 27), 10)
+  cc.tspo.act('thumbs-up', headingTo(cc.tspo.pos, cat.shooterPos))
+  cc.director.pass(cat.shooterPos, S - HANDOVER_LEAD - 2)
+  cc.director.walkTo(rel(A, 20, -side * 28), 12)
   cc.director.act('watch', back)
-  // shooter: final turn-up
-  pc.shooter.holdUntil(S - 30).walkTo(cat.shooterPos)
-  pc.shooter.act('direct', back)
-  pc.shooter.holdUntil(S - 19).act('hands-up') // both arms up: the final turn-up to military power
+  pc.shooter.holdUntil(S - HANDOVER_LEAD).act('hands-up')
+  cc.deckEdge.holdUntil(S - 18).act('check') // MIL selected at the panel
+  pc.shooter.holdUntil(S - 15).act('watch')
+  pc.centerdeck.holdUntil(S - 14).act('check') // wind recheck
 
   if (mode === 'abort') {
     // the checker on the burner side throws crossed arms; everyone stands down
-    cc.checkers[1].holdUntil(S - 9).act('wave-off')
-    cc.checkers[1].holdUntil(S - 4).act('check')
+    cc.checkers[0].holdUntil(S - 9).act('wave-off') // starboard
+    cc.checkers[0].holdUntil(S - 4).act('check')
+    pc.centerdeck.holdUntil(S - 9).act('watch')
+    pc.safety.holdUntil(S - 9).act('watch')
+    cc.tspo.holdUntil(S - 9).act('watch')
     pc.shooter.holdUntil(S - 8).act('wave-off')
-    pc.shooter.holdUntil(S - 3).walkTo(rel(A, 22, 0)) // steps in front: "throttle back"
+    pc.shooter.holdUntil(S - 2).walkTo(rel(A, 22, 0), 8) // shuttle clear, step in front
     pc.shooter.act('direct', back)
     pc.shooter.holdUntil(S + 8).walkTo(cat.shooterPos)
     pc.shooter.act('watch', back)
-    cc.deckEdge.holdUntil(S - 8).act('direct')
+    cc.deckEdge.holdUntil(S - 9).act('check') // untension, no ready signal
     cc.deckEdge.holdUntil(S - 3).act('watch')
-    cc.director.holdUntil(S + 2).walkTo(rel(A, 35, 0))
-    cc.director.act('direct', back)
+    cc.director.arriveAt(rel(A, 35, 0), S + 10).act('direct', back)
     return
   }
 
@@ -314,17 +326,22 @@ function catCrewSequence(cc: CatCrew, pc: PairCrew, S: number, mode: 'full' | 'a
     chk.holdUntil(S - 8).act('thumbs-up')
     chk.holdUntil(S + 3).act('watch')
   }
-  pc.shooter.holdUntil(S - 2).act('signal-launch')
-  pc.shooter.holdUntil(S + 2).act('watch')
-  cc.deckEdge.holdUntil(S - 5).act('direct')
-  cc.deckEdge.holdUntil(S - 1).act('signal-launch')
+  pc.shooter.holdUntil(S - 7).act('salute', back)
+  cc.deckEdge.holdUntil(S - 6).act('hands-up')
+  pc.centerdeck.holdUntil(S - 6).act('thumbs-up')
+  pc.shooter.holdUntil(S - 4).act('watch', headingTo(cat.shooterPos, pc.safety.pos))
+  pc.shooter.holdUntil(S - 2).act('signal-launch', cat.heading)
+  pc.shooter.holdUntil(S + 1).act('watch')
+  // On the point, deck edge sweeps forward and aft before pressing fire.
+  cc.deckEdge.holdUntil(S - 2).act('watch', cat.heading)
+  cc.deckEdge.holdUntil(S - 1).act('watch', back)
+  cc.deckEdge.holdUntil(S).act('signal-launch')
   cc.deckEdge.holdUntil(S + 1.5).act('watch')
   cc.jbdOp.holdUntil(S + 2).act('direct')
   cc.jbdOp.holdUntil(S + 6).act('watch')
-  pc.centerdeck.holdUntil(S - 10).act('direct')
-  pc.centerdeck.holdUntil(S - 6).act('watch')
-  pc.safety.holdUntil(S - 6).act('direct')
-  pc.safety.holdUntil(S - 1).act('watch')
+  cc.tspo.holdUntil(S).act('watch')
+  pc.centerdeck.holdUntil(S).act('watch')
+  pc.safety.holdUntil(S).act('watch')
   cc.director.holdUntil(S + 4).act('idle')
 }
 
@@ -413,6 +430,11 @@ export function buildPrelaunchAndLaunch(w: World): void {
     ab.holdUntil(tStartEngines).change({ status: 'manned' })
     ab.holdUntil(tLeave)
     const { windows, tSpread } = runRoute(ab, steps)
+    // The second point jet has no queue dwell. Show the board while it is stopped
+    // spreading its wings, before it pivots and rolls straight to the wye.
+    const earlyBoard = usesPullout && tApproach - tQ < 9
+    const tBoard = earlyBoard ? tSpread : tQ
+    const boardPose = earlyBoard ? { ...rel(slotPose, pullFt, 0), heading: slotPose.heading } : queuePose
     const heavy = !!(L.tanker || L.armed)
     const approachSamples = approachCat(ab, cat, S1, tApproach)
     const tWye = approachSamples[approachSamples.length - 1]!.t
@@ -421,25 +443,31 @@ export function buildPrelaunchAndLaunch(w: World): void {
       // §7 Suspend: the pilot stays at power -> untension -> shuttle aft -> launch bar up -> shuttle forward
       // of the bar -> only then the shooter steps in front with THROTTLE BACK.
       ab.holdUntil(S1 - 18).change({ power: 1 })
-      ab.holdUntil(S1 - 16).change({ power: 2 })
+      ab.holdUntil(S1 - 16).change({ power: 2, rightBurnerOut: true })
+      ab.holdUntil(S1 - 9).change({ suspended: true })
       ab.holdUntil(S1 - 7).change({ status: 'on-cat' })
       eq.shuttle(L.cat, S1 - 7, -0.01, 1)
       ab.holdUntil(S1 - 5).change({ launchBar: false })
       eq.shuttle(L.cat, S1 - 4, 0.02, 2)
-      ab.holdUntil(S1 + 2).change({ power: 0 })
+      ab.holdUntil(S1 + 2).change({ power: 0, rightBurnerOut: false })
+      ab.holdUntil(S - 45).change({ suspended: false })
       ab.holdUntil(S - 39).change({ launchBar: true })
       ab.holdUntil(S - 28).change({ status: 'tension' })
-      log.add(S1 - 9, 'crew', `Cat ${L.cat}: SUSPEND. A checker saw the right burner fail to light.`, {
+      log.add(S1 - 9, 'crew', `Cat ${L.cat} · SUSPEND. The right burner failed to light.`, {
         focus: cat.aircraftPos,
-        detail: 'Crossed arms overhead. The pilot stays at power until the shooter untensions the catapult and steps in front with "throttle back". The jet is checked and re-run.',
+        detail: 'The starboard checker crosses both arms. The red light at deck edge stops this cat even though the island beacon is green. The pilot holds power until the shuttle is clear and the shooter steps in front.',
         narration: 'suspend',
+      })
+      log.add(S - 45, 'crew', `Cat ${L.cat} · Suspend cleared. ${L.modex} gets another run.`, {
+        focus: cat.aircraftPos,
+        detail: 'The blast deflector stayed up. Watch for a fresh cat-ready signal, another handoff and both burners lighting this time.',
       })
       eq.shuttle(L.cat, S - 45, 0, 3)
     }
     fireCat(ab, cat, S, heavy)
 
     // -- equipment ----------------------------------------------------------------------------
-    eq.jbd(L.cat, S - 43, 1, 4)
+    eq.jbd(L.cat, S1 - 43, 1, 4)
     eq.jbd(L.cat, S + 2, 0, 3)
     eq.shuttle(L.cat, S, 1, 2)
     eq.shuttle(L.cat, S + 10, 0, 15)
@@ -449,10 +477,40 @@ export function buildPrelaunchAndLaunch(w: World): void {
     if (idx < 4 || L.tanker) {
       log.add(tBreak, 'taxi', `${L.modex} breaking down on ${areaName}`, { focus: { x: s.x, y: s.y }, detail: 'Chains and chocks off on the director\'s signal; the jet is handed from the plane captain to a yellow shirt.' })
     }
+    // Introduce each cue once across the opening shots. The crews repeat them on every run.
     if (idx === 0) {
       log.add(tSpread, 'crew', `${L.modex} spreads its wings at the holding node`, { focus: hold ?? slotPose, detail: 'Wings spread only in the open, never close behind a raised jet blast deflector.' })
-      log.add(S - 28, 'crew', `Cat ${L.cat}: tension taken on ${L.modex}`, { focus: cat.aircraftPos, detail: '"Taking tension" are the last words spoken until the launch. The jet squats onto its nose gear; the pilot goes to military power, wipes out the controls and salutes.', narration: 'tension' })
-      log.add(S - 120, 'crew', 'Shooter: "Two minutes." Beacon green.', { narration: 'two-minutes' })
+      log.add(tBoard + 6, 'crew', `${L.modex} confirms weight on the board`, {
+        focus: boardPose,
+        detail: 'The pilot confirms the weight. The board operator shows it to the shooter and the jet blast deflector operator relays it to the panel below deck.',
+      })
+      log.add(S - 32, 'crew', `Cat ${L.cat} · Settings match. Deck edge raises one finger.`, {
+        focus: cat.centerdeck,
+        detail: 'The shooter uses weight and wind over deck, correcting for density altitude and catapult temperature (ELONG). Center Deck sets the capacity selector valve (CSV). The panel operator below calculates the steam setting independently. Both must agree.',
+      })
+      log.add(S - 28, 'crew', `Cat ${L.cat} · Tension on ${L.modex}`, {
+        focus: cat.aircraftPos, narration: 'tension',
+        detail: 'The shooter checks both green lights, the flaps, pins, panels, checkers and raised blast deflector before signalling tension. Topside checks the holdback under load and runs clear. Only then does the director pass the jet to the shooter.',
+      })
+      log.add(S - 7, 'crew', `The bow shooter returns ${L.modex}’s salute`, {
+        focus: cat.shooterPos,
+        detail: 'At military power, deck edge builds steam while the pilot cycles the controls. The pilot salutes when ready. Watch for two hands up at deck edge and thumbs up from Center Deck, Topside and both checkers.',
+      })
+    } else if (idx === 1) {
+      log.add(S - 2, 'crew', `Cat ${L.cat} · Shooter points. Deck edge looks forward and aft.`, {
+        focus: cat.deckEdge,
+        detail: 'The shooter touches the deck and points down the track. The deck-edge operator makes one last sweep and presses fire.',
+      })
+    } else if (idx === 2) {
+      log.add(S - HANDOVER_LEAD, 'crew', `The same bow shooter now has cat ${L.cat}`, {
+        focus: cat.shooterPos,
+        detail: 'One officer works both bow cats, switching circuits between shots. Pri-Fly gave the recovery tanker priority. A delay or a priority aircraft can break the usual back-and-forth rhythm.',
+      })
+    } else if (idx === 3) {
+      log.add(S - 6, 'crew', `Cat ${L.cat} · Wind rechecked. The angle is clear.`, {
+        focus: cat.shooterPos,
+        detail: 'The shooter checks wind and crosswind, the safety beacon, the suspend light and deck motion. The launch interval must leave room for a landing aircraft to go around if it misses the wires.',
+      })
     }
     log.add(S, 'cat', `Cat ${L.cat} — ${L.modex} away${L.tanker ? ' (recovery tanker)' : ''}${L.suspend ? ' on the re-run' : ''}`, {
       focus: cat.aircraftPos,
@@ -511,9 +569,19 @@ export function buildPrelaunchAndLaunch(w: World): void {
     w.pools.release(prevDirector)
     ab.handTo(cc.director.id, tApproach)
 
-    // -- weight board at the queue --------------------------------------------------------------------
-    cc.weightBoard.holdUntil(tQ + 1).act('check', (queuePose.heading + 180) % 360)
-    cc.weightBoard.holdUntil(tQ + 9).act('idle')
+    // -- weight board --------------------------------------------------------------------
+    const boardSide = L.cat === 4 ? -1 : 1
+    // Wait for the preceding shot to clear before moving up to the second point jet.
+    if (earlyBoard) cc.weightBoard.holdUntil(tLeave)
+    cc.weightBoard.arriveAt(rel(boardPose, 34, boardSide * 14), tBoard + 1, earlyBoard ? 10 : undefined)
+    cc.weightBoard.act('weight-board', (boardPose.heading + 180) % 360)
+    cc.weightBoard.holdUntil(tBoard + 6).face(cat.jbdOperator)
+    cc.jbdOp.holdUntil(tBoard + 6).act('check') // relay confirmed weight below
+    cc.jbdOp.holdUntil(tBoard + 9).act('watch')
+    // Step clear of the spread wing. On the point the taxi route bends right past the board.
+    const stand = earlyBoard ? rel(boardPose, 4, 28) : usesPullout ? { x: 728, y: 89 } : rel(queuePose, 34, boardSide * 27)
+    cc.weightBoard.holdUntil(tBoard + 9).walkTo(stand, 8)
+    cc.weightBoard.act('idle')
 
     // -- catapult crew around the jet -------------------------------------------------------------------
     const A = { ...cat.aircraftPos, heading: cat.heading }
@@ -530,17 +598,15 @@ export function buildPrelaunchAndLaunch(w: World): void {
       // troubleshooter check: the TSPO goes back under the nose while the jet is re-run
       cc.tspo.holdUntil(S1 + 10).walkTo(rel(A, 2, 0))
       cc.tspo.act('hookup', back)
-      cc.tspo.holdUntil(S - 26).walkTo(rel(A, 5, cc.shooterSide * 27))
-      cc.tspo.act('watch', back)
       catCrewSequence(cc, pc, S, 'rerun')
     } else {
       catCrewSequence(cc, pc, S, 'full')
     }
-    // control: cat director -> shooter at S-30; after a suspend the director takes the jet back until the re-run
-    ab.handTo(pc.shooter.id, S1 - 30)
+    // Transfer control at the end of the director's point on each attempt.
+    ab.handTo(pc.shooter.id, S1 - HANDOVER_LEAD)
     if (L.suspend) {
-      ab.handTo(cc.director.id, S1 + 2)
-      ab.handTo(pc.shooter.id, S - 30)
+      ab.handTo(cc.director.id, S1 + 10)
+      ab.handTo(pc.shooter.id, S - HANDOVER_LEAD)
     }
     ab.releaseControl(S)
     const Sx = S

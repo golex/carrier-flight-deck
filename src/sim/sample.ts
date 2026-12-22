@@ -78,6 +78,8 @@ export function sampleAircraft(e: AircraftEntity, t: number): AircraftState | nu
     hook: u < 1 ? a.hook : b.hook,
     launchBar: u < 1 ? a.launchBar : b.launchBar,
     power: u < 1 ? a.power : b.power,
+    rightBurnerOut: u < 1 ? a.rightBurnerOut : b.rightBurnerOut,
+    suspended: u < 1 ? a.suspended : b.suspended,
     u,
     visible,
   }

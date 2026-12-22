@@ -261,6 +261,9 @@ button, input, select {
 .tick { display: flex; gap: 10px; padding: 3px 0; color: var(--ink-3); border-top: 1px dashed var(--line); }
 .tick.newest { color: var(--ink); }
 .tick-t { flex: 0 0 auto; color: var(--ink-3); }
+.tick-text summary { cursor: pointer; }
+.tick-text summary:hover, .tick-text[open] summary { color: var(--ink); }
+.tick-text p { margin: 4px 0; color: var(--ink-2); line-height: 1.45; }
 .tick-bolter, .tick-waveoff { color: var(--jersey-red); }
 .sel-body { margin: 0 0 8px; font-size: 13.5px; }
 

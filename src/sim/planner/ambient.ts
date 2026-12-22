@@ -173,7 +173,10 @@ export function buildAmbient(w: World): void {
 
   // ---- events: Pri-Fly calls ----------------------------------------------------------------------
   log.add(5, 'info', 'Ship steadies on the base recovery course, 25-30 knots of wind down the angled deck.')
-  log.add(T_FIRST_SHOT - 120, 'info', 'Pri-Fly: "Launch aircraft."', { focus: DECK.island.priFly })
+  log.add(T_FIRST_SHOT - 120, 'info', 'Two minutes. Pri-Fly turns the island beacon green.', {
+    focus: DECK.island.priFly, narration: 'two-minutes',
+    detail: 'Pri-Fly calls “Launch aircraft.” A separate green light from bow or angle safety tells the shooter the path ahead is clear of people and debris.',
+  })
   log.add(T_TILLY_UP, 'info', 'Tilly is up. No crash crane, no recovery.', {
     focus: tillyPos,
     detail: 'The A/S32A-35A crash crane is started before every recovery and kept running until the last jet is chained.',

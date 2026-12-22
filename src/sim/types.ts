@@ -22,7 +22,7 @@ export type AircraftStatus =
   | 'taxiing'       // moving under own power behind a yellow shirt
   | 'towed'         // being towed by a tractor
   | 'on-cat'        // launch bar in the shuttle, holdback engaged
-  | 'tension'       // catapult tension taken, full power
+  | 'tension'       // catapult tension taken, turn-up follows
   | 'salute'        // at power, controls wiped out, the pilot salutes the shooter
   | 'shot'          // the 2-second catapult stroke
   | 'airborne'      // off the deck (not drawn on deck; shown in pattern inset)
@@ -46,6 +46,9 @@ export interface AircraftKeyframe {
   launchBar?: boolean
   /** optional: 0 idle, 1 military, 2 afterburner */
   power?: 0 | 1 | 2
+  /** A failed light-off is visible before the checker signals a suspend. */
+  rightBurnerOut?: boolean
+  suspended?: boolean
 }
 
 export type CrewRole =
@@ -80,8 +83,11 @@ export type CrewAction =
   | 'signal-launch' // the shooter's go: kneel and point down the catapult (deck-edge: press fire)
   | 'wave-off'      // suspend (crossed arms / open hand) or the LSO's red lights
   | 'thumbs-up'     // ready: hook-up PO, final checkers
-  | 'hands-up'      // the shooter's final turn-up, both arms raised
-  | 'salute'        // plane captain's salute to the pilot
+  | 'clear'         // bow / angle safety beacon
+  | 'weight-board'  // show the pilot the weight, then relay it
+  | 'take-tension'  // shooter's hook signal
+  | 'hands-up'      // shooter turn-up or deck-edge final ready
+  | 'salute'        // plane captain or shooter saluting the pilot
   | 'pickle'        // LSO holding the pickle switch up through the groove
   | 'pass'          // a director points the pilot at the next director (hand-off)
   | 'watch'

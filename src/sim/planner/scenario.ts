@@ -25,7 +25,7 @@ export interface LaunchSlot {
   squadron: string
   tanker?: boolean
   armed?: boolean
-  /** the cat-3 suspend: the first attempt is suspended this many seconds before the shot and re-run */
+  /** The first attempt is suspended and the jet is re-run 100 seconds later. */
   suspend?: boolean
   /** route via these poses (slot -> via -> queue) */
   via?: { x: number; y: number; heading: number }[]
@@ -127,7 +127,7 @@ export const T_END = 2400
 
 export const PHASES = [
   { id: 'prelaunch' as const, title: 'Man up and start', blurb: 'Plane captains start the jets, blue shirts pull chains and chocks, and the yellow shirts begin walking the launchers toward the catapults.', tStart: 0, tEnd: T_FIRST_SHOT },
-  { id: 'launch' as const, title: 'Launch', blurb: 'Twelve jets off four catapults in under eight minutes. Each pair of cats alternates; the waist cats go first because they sit inside the landing area.', tStart: T_FIRST_SHOT, tEnd: 770 },
+  { id: 'launch' as const, title: 'Launch', blurb: 'The recovery tanker goes first. One shooter works the bow pair and another works the waist. They usually alternate cats, but Pri-Fly can change the order.', tStart: T_FIRST_SHOT, tEnd: 770 },
   { id: 'respot-recovery' as const, title: 'Clear the landing area', blurb: 'The waist catapults are secured, the arresting gear is set and manned, and the Air Boss turns the deck green.', tStart: 770, tEnd: T_FIRST_TRAP - 20 },
   { id: 'recovery' as const, title: 'Recovery', blurb: 'Twelve traps about fifty seconds apart. Every jet that lands is clear of the foul line in under thirty seconds, or the next one is waved off.', tStart: T_FIRST_TRAP - 20, tEnd: T_RESPOT_START },
   { id: 'respot-launch' as const, title: 'Respot', blurb: 'Tractors tow the recovered jets off the bow into the launch spot for the next event while they are fuelled and armed.', tStart: T_RESPOT_START, tEnd: T_END },

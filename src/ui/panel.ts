@@ -1,28 +1,29 @@
-import type { Clock } from '../sim/clock'
 import { fmtTime } from '../sim/clock'
-import type { CrewRole, Timeline } from '../sim/types'
-import type { Camera, CameraTween } from '../render/camera'
+import type { CrewRole, SimEvent } from '../sim/types'
 import { ROLES, ROLE_ORDER, JERSEY_LABEL, type JerseyColour } from '../data/crewRoles'
-import { eventsUpTo, phaseAt, sampleAircraft, sampleCrew } from '../sim/sample'
-import { Narrator } from './audio'
+import { eventsUpTo, phaseAt, sampleCrew } from '../sim/sample'
+import { landingAreaAt } from '../sim/recovery'
 import { SIGNALS } from '../render/crew'
+import { mountComparison } from './comparison'
+import { crewName, inspect } from './inspect'
+import type { Playback } from './playback'
+import { icon, mountTransport } from './transport'
 
 export interface UIState {
-  selectedAircraft: string | null
+  selected: string | null
   highlightRoles: Set<CrewRole> | null
   showLabels: boolean
+  showLanding: boolean
   follow: boolean
-  muted: boolean
 }
 
-export interface UIDeps {
-  timeline: Timeline
-  clock: Clock
+interface UIDeps {
+  playback: Playback
   ui: UIState
   goView: (id: string) => void
+  locate: (id: string) => void
+  resizeView: () => void
   views: { id: string; name: string; key: string }[]
-  cam: Camera
-  tween: CameraTween
 }
 
 const JERSEY_ORDER: JerseyColour[] = ['yellow', 'green', 'blue', 'red', 'brown', 'purple', 'white']
@@ -35,49 +36,189 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 }
 
 export function mountUI(d: UIDeps) {
-  const { timeline, clock, ui } = d
+  const { playback, ui } = d
+  const { tl: timeline, clock } = playback
   const root = document.getElementById('app')!
-  const narrator = new Narrator()
-
-  // ---------- header ----------
   const header = el('header', 'hdr')
-  const title = el('h1', 'hdr-title', 'Flight Deck')
-  const sub = el('p', 'hdr-sub', 'Launch and recovery on a Nimitz-class carrier')
   const phaseLine = el('p', 'hdr-phase')
-  header.append(title, sub, phaseLine)
+  const deckFlag = el('span', 'deck-flag')
+  header.append(el('h1', 'hdr-title', 'Flight Deck'), phaseLine, deckFlag)
 
-  // ---------- side panel ----------
   const panel = el('aside', 'panel')
-  const panelToggle = el('button', 'panel-toggle')
-  panelToggle.type = 'button'
-  panelToggle.setAttribute('aria-label', 'Toggle information panel')
-  panelToggle.textContent = 'i'
-  panelToggle.addEventListener('click', () => {
-    root.classList.toggle('panel-hidden')
-    panelToggle.setAttribute('aria-expanded', String(!root.classList.contains('panel-hidden')))
-  })
+  const toggle = el('button', 'panel-toggle')
+  toggle.title = 'Show panel'
+  toggle.setAttribute('aria-label', 'Show panel')
+  toggle.innerHTML = icon('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/>')
+  panel.innerHTML = `
+    <nav class="tabs" aria-label="Information panel">
+      <button data-tab="live">Live</button><button data-tab="inspect">Inspect</button><button data-tab="explore">Explore</button>
+      <button class="collapse" aria-label="Hide panel" title="Hide panel">${icon('<path d="M6 6l12 12M6 18L18 6"/>')}</button>
+    </nav>
+    <div class="pane live">
+      <section class="sec lead">
+        <div class="eyebrow"></div>
+        <h2 class="now-phase"></h2>
+        <p class="now-blurb"></p>
+        <button class="subject text-link"></button>
+      </section>
+      <section class="sec landing" hidden>
+        <div class="landing-head"><h2 class="sec-h">Landing area</h2><strong></strong></div>
+        <p class="approach"></p>
+        <dl class="clearance"></dl>
+        <button class="compare-link text-link" aria-haspopup="dialog" hidden></button>
+      </section>
+      <section class="sec history">
+        <h2 class="sec-h">Event log</h2>
+        <p class="sec-note">Select a time to replay. Open a headline for details.</p>
+        <ol class="ticker"></ol>
+      </section>
+    </div>
+    <div class="pane inspect" hidden>
+      <section class="sec">
+        <select class="picker" aria-label="Select aircraft or crew member"></select>
+        <p class="empty sec-note">Select an aircraft or a crew member on deck. Zoom in to separate nearby people, or choose from the list.</p>
+        <div class="inspection" hidden>
+          <h2 class="sel-title"></h2>
+          <p class="sel-body"></p>
+          <dl class="facts"></dl>
+          <div class="views">
+            <button class="btn locate">Locate</button>
+            <button class="btn follow">Follow</button>
+            <button class="btn clear">Clear</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="pane explore" hidden></div>
+  `
+  const get = <T extends HTMLElement = HTMLElement>(name: string) => panel.querySelector<T>('.' + name)!
+  const tabs = panel.querySelectorAll<HTMLButtonElement>('[data-tab]')
+  const setOpen = (open: boolean) => {
+    const changed = root.classList.contains('panel-hidden') === open
+    root.classList.toggle('panel-hidden', !open)
+    panel.inert = !open
+    toggle.setAttribute('aria-expanded', String(open))
+    if (changed) d.resizeView()
+  }
+  toggle.setAttribute('aria-expanded', 'true')
+  toggle.onclick = () => { setOpen(true); tabs[0]!.focus() }
+  get('collapse').onclick = () => { setOpen(false); toggle.focus() }
+  function show(tab: string) {
+    if (root.classList.contains('panel-hidden')) setOpen(true)
+    for (const btn of tabs) {
+      const active = btn.dataset.tab === tab
+      btn.setAttribute('aria-pressed', String(active))
+      get(btn.dataset.tab!).hidden = !active
+    }
+    panel.scrollTop = 0
+  }
+  for (const btn of tabs) btn.onclick = () => show(btn.dataset.tab!)
+  show('live')
 
-  const nowSec = el('section', 'sec')
-  const nowTitle = el('h2', 'sec-h', 'Now')
-  const nowPhase = el('p', 'now-phase')
-  const nowBlurb = el('p', 'now-blurb')
-  const ticker = el('ol', 'ticker')
-  ticker.setAttribute('aria-live', 'polite')
-  nowSec.append(nowTitle, nowPhase, nowBlurb, ticker)
-
-  const selSec = el('section', 'sec sel')
-  const selTitle = el('h2', 'sec-h', 'Selected aircraft')
-  const selBody = el('p', 'sel-body', 'Click a jet on the deck to follow it.')
-  const selDir = el('p', 'sel-dir', '')
-  const crewLabel = new Map(timeline.crew.map(c => [c.id, c.label ?? ROLES[c.role].name]))
-  let lastDirT = -1
-  const followBtn = el('button', 'btn', 'Follow')
-  followBtn.type = 'button'
-  followBtn.addEventListener('click', () => {
-    ui.follow = !ui.follow
+  function clear() {
+    ui.selected = null
+    ui.follow = false
+  }
+  function select(id: string | null, locate = false) {
+    playback.guide(false)
+    clear()
+    ui.selected = id
+    if (id) {
+      show('inspect')
+      if (locate) d.locate(id)
+    }
     refresh()
-  })
-  selSec.append(selTitle, selBody, selDir, followBtn)
+  }
+  function manual() {
+    if (!playback.scene && !ui.follow) return
+    if (playback.scene) playback.guide(false)
+    ui.follow = false
+    refresh()
+  }
+  function view(id: string) {
+    manual()
+    d.goView(id)
+    refresh()
+  }
+  function guide(on: boolean) {
+    if (on) {
+      clear()
+      ui.highlightRoles = null
+      show('live')
+      if (clock.t === clock.duration) playback.seek(0)
+    }
+    playback.guide(on)
+    refresh()
+  }
+  function showEvent(e: SimEvent, play: boolean) {
+    clear()
+    ui.highlightRoles = null
+    show('live')
+    playback.event(e, play)
+    if (!playback.scene) ui.selected = e.aircraftId ?? null
+    refresh()
+  }
+  const transport = mountTransport(playback, () => guide(!playback.scene), showEvent)
+
+  const picker = get<HTMLSelectElement>('picker')
+  picker.add(new Option('Choose aircraft or crew…', ''))
+  const aircraft = el('optgroup')
+  aircraft.label = 'Aircraft'
+  for (const a of [...timeline.aircraft].sort((a, b) => a.modex.localeCompare(b.modex))) {
+    aircraft.append(new Option(a.modex + ' · ' + a.squadron, a.id))
+  }
+  picker.append(aircraft)
+  for (const jersey of JERSEY_ORDER) {
+    const group = el('optgroup')
+    group.label = JERSEY_LABEL[jersey] + ' shirts'
+    const crew = timeline.crew.filter(c => ROLES[c.role].jersey === jersey)
+    crew.sort((a, b) => crewName(a).localeCompare(crewName(b)))
+    const counts = new Map<string, number>()
+    for (const c of crew) {
+      const name = crewName(c)
+      const index = (counts.get(name) ?? 0) + 1
+      counts.set(name, index)
+      const multiple = index > 1 || crew.some(other => other !== c && crewName(other) === name)
+      group.append(new Option(name + (multiple ? ' · ' + index : ''), c.id))
+    }
+    picker.append(group)
+  }
+  picker.onchange = () => select(picker.value || null, true)
+  get('locate').onclick = () => { if (ui.selected) d.locate(ui.selected) }
+  get('follow').onclick = () => {
+    if (!ui.selected) return
+    ui.follow = !ui.follow
+    if (ui.follow) d.locate(ui.selected)
+    refresh()
+  }
+  get('clear').onclick = () => select(null)
+  let lastInspection = ''
+  function updateInspection(t: number) {
+    const data = ui.selected ? inspect(timeline, ui.selected, t) : null
+    const key = JSON.stringify([ui.selected, data, ui.follow])
+    if (key === lastInspection) return
+    lastInspection = key
+    picker.value = ui.selected ?? ''
+    get('empty').hidden = !!data
+    get('inspection').hidden = !data
+    if (!data) return
+    if (!data.locatable) ui.follow = false
+    get('sel-title').textContent = data.title
+    get('sel-body').textContent = data.summary
+    get('facts').replaceChildren(...data.facts.flatMap(f => {
+      const value = el('dd')
+      if (f.target) {
+        const link = el('button', 'text-link', f.text)
+        link.onclick = () => select(f.target!, true)
+        value.append(link)
+      } else value.textContent = f.text
+      return [el('dt', '', f.name), value]
+    }))
+    get<HTMLButtonElement>('locate').disabled = !data.locatable
+    get<HTMLButtonElement>('follow').disabled = !data.locatable
+    get('follow').textContent = ui.follow ? 'Following' : 'Follow'
+    get('follow').setAttribute('aria-pressed', String(ui.follow))
+  }
 
   const crewSec = el('section', 'sec')
   const crewTitle = el('h2', 'sec-h', 'Crew by jersey')
@@ -86,7 +227,7 @@ export function mountUI(d: UIDeps) {
   const counts = new Map<JerseyColour, HTMLElement>()
   const buttons = new Map<JerseyColour, HTMLButtonElement>()
   for (const j of JERSEY_ORDER) {
-    const roles = ROLE_ORDER.filter(r => ROLES[r].jersey === j && r !== 'air-boss' && r !== 'handler')
+    const roles = ROLE_ORDER.filter(r => ROLES[r].jersey === j)
     const li = el('li', 'legend-item')
     const btn = el('button', 'legend-btn')
     btn.type = 'button'
@@ -96,6 +237,7 @@ export function mountUI(d: UIDeps) {
     const cnt = el('span', 'legend-count', '')
     btn.append(sw, name, cnt)
     btn.addEventListener('click', () => {
+      manual()
       const set = new Set(roles)
       const same = ui.highlightRoles && [...ui.highlightRoles].every(r => set.has(r)) && ui.highlightRoles.size === set.size
       ui.highlightRoles = same ? null : set
@@ -114,7 +256,10 @@ export function mountUI(d: UIDeps) {
     li.append(el('span', 'signal-glyph', s.glyph), el('span', 'signal-label', s.label))
     sigList.append(li)
   }
-  crewSec.append(crewTitle, crewNote, legend, sigNote, sigList)
+  const signals = el('details', 'signal-key')
+  signals.append(el('summary', '', 'Hand signals'), sigNote, sigList)
+  crewSec.append(crewTitle, crewNote, legend, signals)
+  get('explore').append(crewSec)
 
   const viewSec = el('section', 'sec')
   const viewTitle = el('h2', 'sec-h', 'View')
@@ -123,277 +268,202 @@ export function mountUI(d: UIDeps) {
     const b = el('button', 'btn btn-view', v.name)
     b.type = 'button'
     b.dataset.key = v.key
-    b.addEventListener('click', () => d.goView(v.id))
+    b.addEventListener('click', () => view(v.id))
     viewList.append(b)
   }
-  const labelsBtn = el('button', 'btn', 'Labels on')
-  labelsBtn.type = 'button'
-  labelsBtn.setAttribute('aria-pressed', 'true')
-  labelsBtn.addEventListener('click', () => {
-    ui.showLabels = !ui.showLabels
-    refresh()
-  })
-  const voiceBtn = el('button', 'btn', 'Narration off')
-  voiceBtn.type = 'button'
-  voiceBtn.setAttribute('aria-pressed', 'false')
-  voiceBtn.addEventListener('click', () => {
-    ui.muted = !ui.muted
-    narrator.muted = ui.muted
-    if (ui.muted) narrator.stop()
-    refresh()
-  })
+  const labelsBtn = el('button', 'btn')
+  labelsBtn.onclick = () => { ui.showLabels = !ui.showLabels; refresh() }
+  const landingBtn = el('button', 'btn')
+  landingBtn.onclick = () => { ui.showLanding = !ui.showLanding; refresh() }
+  const voiceBtn = el('button', 'btn')
+  voiceBtn.onclick = () => { playback.narration(playback.muted); refresh() }
   const viewOpts = el('div', 'views')
-  viewOpts.append(labelsBtn, voiceBtn)
-  const hint = el('p', 'sec-note', 'Drag to pan, scroll to zoom. Keys: space play, [ ] speed, 1–6 views, ← → skip 30 s.')
+  viewOpts.append(labelsBtn, landingBtn, voiceBtn)
+  const hint = el('p', 'sec-note', 'Drag to pan, scroll or pinch to zoom. Moving the camera leaves the tour. Space plays or pauses, [ ] change speed, 1–6 switch views, arrows skip 30 seconds. R replays, N jumps to the next event and G toggles the tour.')
   viewSec.append(viewTitle, viewList, viewOpts, hint)
+  get('explore').prepend(viewSec)
 
   const aboutSec = el('section', 'sec about')
   const aboutTitle = el('h2', 'sec-h', 'About')
   const aboutBody = el('p', 'sec-note')
   aboutBody.innerHTML =
-    'A schematic, not a drill manual. Positions and timings are reconstructed from public sources; the ship is drawn to scale (1,092 ft by 252 ft) with four catapults, four wires and an air wing of Super Hornets and Growlers. <a href="./about.html">Sources and notes</a>.'
+    'An educational reconstruction based on public sources. In this schematic, the ship is drawn to scale (1,092 ft by 252 ft) with four catapults, four wires and an air wing of Super Hornets and Growlers. <a href="./about.html">Sources and notes</a>.'
   aboutSec.append(aboutTitle, aboutBody)
 
-  panel.append(nowSec, selSec, crewSec, viewSec, aboutSec)
+  get('explore').append(aboutSec)
 
-  // ---------- transport ----------
-  const bar = el('div', 'transport')
-  const playBtn = el('button', 'btn btn-play')
-  playBtn.type = 'button'
-  playBtn.setAttribute('aria-label', 'Play or pause')
-  playBtn.addEventListener('click', () => {
-    clock.toggle()
+  const intro = el('dialog', 'intro')
+  intro.setAttribute('aria-labelledby', 'intro-title')
+  intro.innerHTML = `
+    <p class="eyebrow">Flight Deck &nbsp; / &nbsp; Nimitz class</p>
+    <h2 id="intro-title">The most crowded four and a half acres at sea</h2>
+    <p>Watch twelve jets launch, twelve more land and the crews rearrange the deck for the next flight. Every coloured dot is a person.</p>
+    <p>The guided tour moves the camera and slows down for hand signals, launches and landings. Explore freely to set your own pace.</p>
+    <label class="intro-voice"><input type="checkbox"> Play narration</label>
+    <div class="intro-actions">
+      <button class="btn btn-primary begin-guide">Guided tour</button>
+      <button class="btn begin-free">Explore freely</button>
+    </div>
+  `
+  const begin = (guided: boolean) => {
+    intro.close()
+    playback.narration(intro.querySelector('input')!.checked)
+    guide(guided)
+    clock.playing = true
     refresh()
-  })
-  const timeEl = el('span', 'time mono', '00:00')
-  const speedBtn = el('button', 'btn btn-speed mono', '4×')
-  speedBtn.type = 'button'
-  speedBtn.setAttribute('aria-label', 'Playback speed')
-  speedBtn.addEventListener('click', () => {
-    const i = clock.speeds.indexOf(clock.speed as 1)
-    clock.speed = clock.speeds[(i + 1) % clock.speeds.length]!
-    refresh()
-  })
+  }
+  intro.querySelector<HTMLButtonElement>('.begin-guide')!.onclick = () => begin(true)
+  intro.querySelector<HTMLButtonElement>('.begin-free')!.onclick = () => begin(false)
+  root.append(header, panel, toggle, transport.bar, intro)
+  if (!new URLSearchParams(location.search).has('nointro')) {
+    intro.showModal()
+    intro.querySelector<HTMLButtonElement>('.begin-guide')!.focus()
+  }
 
-  const scrub = el('div', 'scrub')
-  scrub.setAttribute('role', 'slider')
-  scrub.tabIndex = 0
-  scrub.setAttribute('aria-label', 'Timeline')
-  scrub.setAttribute('aria-valuemin', '0')
-  scrub.setAttribute('aria-valuemax', String(Math.round(timeline.duration)))
-  const segs = el('div', 'scrub-segs')
-  for (const p of timeline.phases) {
-    const s = el('button', `seg seg-${p.id}`)
-    s.type = 'button'
-    s.style.left = `${(p.tStart / timeline.duration) * 100}%`
-    s.style.width = `${((p.tEnd - p.tStart) / timeline.duration) * 100}%`
-    s.title = p.title
-    const lab = el('span', 'seg-label', p.title)
-    s.append(lab)
-    s.addEventListener('click', e => {
-      e.stopPropagation()
-      clock.seek(p.tStart)
-      clock.playing = true
-      refresh()
-    })
-    segs.append(s)
-  }
-  const marks = el('div', 'scrub-marks')
-  for (const ev of timeline.events) {
-    if (ev.kind !== 'cat' && ev.kind !== 'trap' && ev.kind !== 'bolter' && ev.kind !== 'waveoff') continue
-    const m = el('span', `mark mark-${ev.kind}`)
-    m.style.left = `${(ev.t / timeline.duration) * 100}%`
-    marks.append(m)
-  }
-  const head = el('div', 'scrub-head')
-  scrub.append(segs, marks, head)
-  let scrubbing = false
-  const seekFromEvent = (e: PointerEvent) => {
-    const r = scrub.getBoundingClientRect()
-    const u = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width))
-    clock.seek(u * timeline.duration)
-    refresh()
-  }
-  scrub.addEventListener('pointerdown', e => {
-    scrubbing = true
-    scrub.setPointerCapture(e.pointerId)
-    seekFromEvent(e)
-  })
-  scrub.addEventListener('pointermove', e => {
-    if (scrubbing) seekFromEvent(e)
-  })
-  scrub.addEventListener('pointerup', () => {
-    scrubbing = false
-  })
-  scrub.addEventListener('keydown', e => {
-    if (e.key === 'ArrowLeft') clock.seek(clock.t - 30)
-    else if (e.key === 'ArrowRight') clock.seek(clock.t + 30)
-    else return
+  window.addEventListener('keydown', e => {
+    if (root.querySelector('dialog[open]') || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey) return
+    if (e.target instanceof HTMLElement && e.target.matches('input,textarea,select,[contenteditable]')) return
+    if (e.key === ' ') {
+      if (e.target instanceof HTMLElement && e.target.closest('button,summary')) return
+      playback.toggle()
+    } else if (e.key === ']' || e.key === '[') {
+      const i = clock.speeds.indexOf(clock.speed)
+      playback.manualSpeedTo(clock.speeds[i + (e.key === ']' ? 1 : -1)] ?? clock.speed)
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') playback.seek(clock.t + (e.key === 'ArrowRight' ? 30 : -30))
+    else if (e.key === 'l') ui.showLabels = !ui.showLabels
+    else if (e.key === 'f') get('follow').click()
+    else if (e.key === 'r') playback.rewind()
+    else if (e.key === 'n') transport.advance()
+    else if (e.key === 'g') guide(!playback.scene)
+    else if (e.key === 'Escape') {
+      clear()
+      ui.highlightRoles = null
+      if (playback.scene) manual()
+    } else {
+      const v = d.views.find(x => x.key === e.key)
+      if (!v) return
+      view(v.id)
+    }
     e.preventDefault()
     refresh()
   })
 
-  const durEl = el('span', 'time mono dim', fmtTime(timeline.duration))
-  bar.append(playBtn, timeEl, scrub, durEl, speedBtn)
-
-  // ---------- intro ----------
-  const intro = el('div', 'intro')
-  intro.setAttribute('role', 'dialog')
-  intro.setAttribute('aria-labelledby', 'intro-title')
-  const card = el('div', 'intro-card')
-  const ih = el('h2', 'intro-title', 'The most crowded four and a half acres at sea')
-  ih.id = 'intro-title'
-  const ip1 = el('p', '', 'A Nimitz-class carrier launches and recovers its jets in cycles. Every cycle is a choreographed sequence: taxi, hook up, tension, shoot; then clear the deck, catch a wire every fifty seconds, and move everything again.')
-  const ip2 = el('p', '', 'This page animates one cycle from above. Each dot is a person, coloured by the jersey that tells everyone on deck what they are allowed to do.')
-  const beginBtn = el('button', 'btn btn-primary', 'Begin')
-  beginBtn.type = 'button'
-  const voiceRow = el('label', 'intro-voice')
-  const voiceCb = el('input')
-  voiceCb.type = 'checkbox'
-  voiceCb.checked = false
-  voiceRow.append(voiceCb, document.createTextNode(' Play narration'))
-  const actions = el('div', 'intro-actions')
-  actions.append(beginBtn, voiceRow)
-  card.append(ih, ip1, ip2, actions)
-  intro.append(card)
-  beginBtn.addEventListener('click', () => {
-    ui.muted = !voiceCb.checked
-    narrator.muted = ui.muted
-    narrator.unlock()
-    intro.classList.add('hidden')
-    clock.playing = true
-    refresh()
-  })
-
-  root.append(header, panel, panelToggle, bar, intro)
-
-  // ---------- keyboard ----------
-  window.addEventListener('keydown', e => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-    if (e.target instanceof HTMLElement && e.target.matches('summary') && e.key === ' ') return
-    if (e.key === ' ') {
-      e.preventDefault()
-      clock.toggle()
-    } else if (e.key === ']') clock.faster()
-    else if (e.key === '[') clock.slower()
-    else if (e.key === 'ArrowRight') clock.seek(clock.t + 30)
-    else if (e.key === 'ArrowLeft') clock.seek(clock.t - 30)
-    else if (e.key === 'l') ui.showLabels = !ui.showLabels
-    else if (e.key === 'f') ui.follow = !ui.follow
-    else if (e.key === 'Escape') {
-      ui.selectedAircraft = null
-      ui.highlightRoles = null
-      ui.follow = false
-    } else {
-      const v = d.views.find(x => x.key === e.key)
-      if (v) d.goView(v.id)
-      else return
-    }
-    refresh()
-  })
-
-  // ---------- refresh ----------
-  // Keep an expanded explanation open as its entry moves down the ticker.
   const entries = new Map(timeline.events.map(ev => {
-    const li = el('li', `tick tick-${ev.kind}`)
-    li.append(el('span', 'mono tick-t', fmtTime(ev.t)))
+    const li = el('li', 'tick tick-' + ev.kind)
+    const time = el('button', 'tick-t text-link mono', fmtTime(ev.t))
+    time.title = 'Replay ' + ev.text
+    time.setAttribute('aria-label', time.title)
+    time.onclick = () => showEvent(ev, true)
+    li.append(time)
     if (ev.detail) {
       const details = el('details', 'tick-text')
       details.append(el('summary', '', ev.text), el('p', '', ev.detail))
       li.append(details)
-    } else {
-      li.append(el('span', 'tick-text', ev.text))
-    }
+    } else li.append(el('span', 'tick-text', ev.text))
     return [ev, li]
   }))
-  let lastEventT = -1
-  let lastPhaseId = ''
-  let lastCountT = -1
 
-  function refresh(): void {
-    playBtn.textContent = clock.playing ? '❚❚' : '▶'
-    playBtn.classList.toggle('playing', clock.playing)
-    speedBtn.textContent = `${clock.speed}×`
-    labelsBtn.textContent = ui.showLabels ? 'Labels on' : 'Labels off'
-    labelsBtn.setAttribute('aria-pressed', String(ui.showLabels))
-    voiceBtn.textContent = ui.muted ? 'Narration off' : 'Narration on'
-    voiceBtn.setAttribute('aria-pressed', String(!ui.muted))
-    followBtn.textContent = ui.follow ? 'Following' : 'Follow'
-    followBtn.setAttribute('aria-pressed', String(ui.follow))
-    followBtn.disabled = ui.selectedAircraft === null
-    for (const [j, b] of buttons) {
-      const roles = ROLE_ORDER.filter(r => ROLES[r].jersey === j)
-      const on = ui.highlightRoles !== null && roles.some(r => ui.highlightRoles!.has(r))
-      b.setAttribute('aria-pressed', String(on))
-      b.classList.toggle('on', on)
-    }
-    const a = ui.selectedAircraft ? timeline.aircraft.find(x => x.id === ui.selectedAircraft) : null
-    if (a) {
-      const typeName = a.type === 'EA18G' ? 'EA-18G Growler' : a.type === 'FA18F' ? 'F/A-18F Super Hornet' : 'F/A-18E Super Hornet'
-      selBody.textContent = `${a.modex} · ${typeName} · ${a.squadron} · event ${a.event}`
-    } else {
-      selBody.textContent = 'Click a jet on the deck to follow it.'
-    }
-    tick(clock.t, true)
+  const compareAt = mountComparison(root, get<HTMLButtonElement>('compare-link'), playback)
+  let prevArea = ''
+  function updateArea(t: number) {
+    const state = landingAreaAt(timeline, t)
+    const section = get('landing')
+    section.hidden = !state
+    deckFlag.hidden = !state || !ui.showLanding
+    if (!state) { prevArea = ''; return }
+    compareAt(t)
+    const { incoming, trap, waveoff, bolter, foul } = state
+    const countdown = incoming ? Math.ceil(incoming.touchdown - t) : 0
+    const timeLeft = incoming ? Math.ceil(incoming.decision - t) : 0
+    const rows = [
+      ['Wire' + (trap ? ' ' + trap.wire : ''), state.wire],
+      ['Foul line', trap && !state.tailClear ? trap.id + ' still across' : bolter ? bolter + ' going around' : 'Clear'],
+    ]
+    if (trap && state.tailClear && state.wire === 'Ready') rows.push(['Clearance', 'Awaiting the signal'])
+    let headline = foul ? 'Waiting for clearance' : 'Ready for the next arrival'
+    if (waveoff) headline = waveoff.id + ' waved off · ' + (foul ? 'deck foul after ' + waveoff.blockedBy : 'climbing away')
+    else if (bolter) headline = bolter + ' missed the wires'
+    else if (incoming) {
+      headline = incoming.id + ' inbound · ' + countdown + ' s to touchdown'
+      if (timeLeft > 0) rows.push(['Decision in', timeLeft + ' s'])
+    } else if (!foul) headline = 'All twelve aircraft aboard'
+    const key = JSON.stringify([rows, headline, foul])
+    if (key === prevArea) return
+    prevArea = key
+    section.classList.toggle('foul', foul)
+    deckFlag.classList.toggle('foul', foul)
+    deckFlag.textContent = foul ? 'Deck foul' : 'Deck green'
+    section.querySelector('strong')!.textContent = foul ? 'Foul' : 'Green'
+    get('approach').textContent = headline
+    get('clearance').replaceChildren(...rows.flatMap(([label, value]) => [el('dt', '', label), el('dd', '', value)]))
   }
 
-  function tick(t: number, force = false): void {
-    timeEl.textContent = fmtTime(t)
-    if (Math.abs(t - lastDirT) > 0.5 || force) {
-      lastDirT = t
-      const a = ui.selectedAircraft ? timeline.aircraft.find(x => x.id === ui.selectedAircraft) : null
-      const s = a ? sampleAircraft(a, t) : null
-      const who = s?.director ? crewLabel.get(s.director) : null
-      selDir.textContent = who ? `Taking direction from: ${who}` : a ? 'Not under a director' : ''
-      selDir.hidden = !a
+  let lastTick = -1
+  let lastCount = -1
+  let lastEvent: SimEvent | undefined
+  let lastPhase = ''
+  let lastTitle = ''
+  let lastGuided = false
+  function tick(t: number, force = false) {
+    transport.refresh()
+    if (lastGuided !== !!playback.scene) {
+      lastGuided = !!playback.scene
+      force = true
     }
-    head.style.transform = `translateX(${(t / timeline.duration) * scrub.clientWidth}px)`
-    scrub.setAttribute('aria-valuenow', String(Math.round(t)))
-    scrub.setAttribute('aria-valuetext', fmtTime(t))
-
-    const ph = phaseAt(timeline, t)
-    if (ph && (ph.id !== lastPhaseId || force)) {
-      lastPhaseId = ph.id
-      nowPhase.textContent = ph.title
-      nowBlurb.textContent = ph.blurb
-      phaseLine.textContent = ph.title
-      for (const s of segs.children) s.classList.toggle('active', (s as HTMLElement).classList.contains(`seg-${ph.id}`))
+    if (!force && Math.abs(t - lastTick) < 0.1 && clock.playing) return
+    if (!force && t === lastTick) return
+    lastTick = t
+    const ph = phaseAt(timeline, t)!
+    const scene = playback.scene
+    const title = scene?.title ?? ph.title
+    if (force || title !== lastTitle || lastPhase !== ph.id) {
+      lastPhase = ph.id
+      lastTitle = title
+      phaseLine.textContent = scene ? 'Tour · ' + ph.title : ph.title
+      get('eyebrow').textContent = scene ? 'Guided tour · ' + ph.title : 'Now on deck'
+      get('now-phase').textContent = title
+      get('now-blurb').textContent = scene?.caption ?? ph.blurb
+      const subject = scene?.subject ?? ui.selected
+      get('subject').hidden = !subject
+      get('subject').textContent = 'Inspect ' + (timeline.crew.find(c => c.id === subject)?.label ?? subject) + ' →'
+      get('subject').onclick = () => { if (subject) select(subject) }
     }
-
-    // ticker: last 6 events
+    updateInspection(t)
+    updateArea(t)
     const evs = eventsUpTo(timeline, t, 6)
     const newest = evs[evs.length - 1]
-    if (newest && (newest.t !== lastEventT || force)) {
-      const wasSeek = Math.abs(newest.t - lastEventT) > 120 || lastEventT < 0
-      lastEventT = newest.t
-      ticker.replaceChildren(
-        ...evs
-          .slice()
-          .reverse()
-          .map((ev, i) => {
-            const li = entries.get(ev)!
-            li.classList.toggle('newest', i === 0)
-            return li
-          }),
-      )
-      if (wasSeek) narrator.stop()
-      if (newest.narration && clock.playing && !force && !wasSeek) narrator.play(newest.narration)
+    if (newest !== lastEvent) {
+      lastEvent = newest
+      get('ticker').replaceChildren(...evs.reverse().map((ev, i) => {
+        const li = entries.get(ev)!
+        li.classList.toggle('newest', i === 0)
+        return li
+      }))
     }
-
-    // crew counts on deck (cheap: every ~2 s of sim time)
-    if (Math.abs(t - lastCountT) > 2 || force) {
-      lastCountT = t
+    if (Math.abs(t - lastCount) > 2 || force) {
+      lastCount = t
       const c = new Map<JerseyColour, number>()
       for (const cr of timeline.crew) {
-        const s = sampleCrew(cr, t)
-        if (!s) continue
+        if (!sampleCrew(cr, t)) continue
         const j = ROLES[cr.role].jersey
         c.set(j, (c.get(j) ?? 0) + 1)
       }
-      for (const [j, elc] of counts) elc.textContent = String(c.get(j) ?? 0)
+      for (const [j, label] of counts) label.textContent = String(c.get(j) ?? 0)
     }
   }
 
+  function refresh() {
+    for (const [button, label, on] of [[labelsBtn, 'Labels', ui.showLabels], [landingBtn, 'Landing overlay', ui.showLanding], [voiceBtn, 'Narration', !playback.muted]] as const) {
+      button.textContent = label + (on ? ' on' : ' off')
+      button.setAttribute('aria-pressed', String(on))
+    }
+    for (const [j, b] of buttons) {
+      const on = !!ui.highlightRoles && ROLE_ORDER.some(r => ROLES[r].jersey === j && ui.highlightRoles!.has(r))
+      b.setAttribute('aria-pressed', String(on))
+      b.classList.toggle('on', on)
+    }
+    tick(clock.t, true)
+  }
   refresh()
-  return { refresh, tick }
+  return { tick, refresh, select, guide, view, manual }
 }

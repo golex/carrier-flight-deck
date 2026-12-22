@@ -55,6 +55,14 @@ export class Narrator {
     void clip.play().catch(() => undefined)
   }
 
+  pause(): void {
+    this.current?.pause()
+  }
+
+  resume(): void {
+    if (!this.muted && this.current?.paused) void this.current.play().catch(() => undefined)
+  }
+
   stop(): void {
     this.pending = null
     if (this.current) {

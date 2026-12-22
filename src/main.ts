@@ -1,4 +1,9 @@
 import { Camera, CameraTween, tweenDuration } from './render/camera'
+import { viewportInsets } from './render/layout'
+import { landingAreaAt } from './sim/recovery'
+import { drawLandingArea, drawObstruction, drawTailLabel } from './render/landing'
+import { Playback } from './ui/playback'
+import type { View } from './ui/tour'
 import { attachInput } from './ui/input'
 import { Clock } from './sim/clock'
 import { DECK, VIEWS } from './data/deck'
@@ -22,7 +27,7 @@ import { buildFxIndex } from './render/fxIndex'
 import { drawSeaFx, drawSkids, drawDeckFxUnder, drawDeckFxOver } from './render/fx'
 import { loadFxAssets, resetSprites } from './render/sprites'
 import { irisGeometry, drawScope, hitScope, type Iris } from './render/scope'
-import { airborneJets, drawAircraftShadows, drawAirborne, hitAirborne, airbornePosition, type AirJet } from './render/airborne'
+import { airborneJets, drawAircraftShadows, drawAirborne, hitAirborne, jetWorldAt, airbornePosition, type AirJet } from './render/airborne'
 import { drawCatTags, drawCallouts, drawScaleBar } from './render/hud'
 
 const canvas = document.getElementById('deck') as HTMLCanvasElement
@@ -64,7 +69,7 @@ const showPerf = query.get('perf') === '1'
       const a = (i / 6) * Math.PI * 2
       timeline.pattern.push({
         aircraftId: id,
-        track: track([[0, 0.5 + Math.cos(a), -2.6 + Math.sin(a), 2000 + 1000 * (i % 3), 'marshal'], [2400, 0.5, -2.6, 2000, 'marshal']]),
+        track: track([[0, 0.5 + Math.cos(a), -2.6 + Math.sin(a), 2000 + 1000 * (i % 3), 'marshal'], [timeline.duration, 0.5, -2.6, 2000, 'marshal']]),
       })
     })
   }
@@ -81,15 +86,16 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 })
 
 const ui: UIState = {
-  selectedAircraft: null,
+  selected: null,
   highlightRoles: null,
   showLabels: true,
+  showLanding: true,
   follow: false,
-  muted: true,
 }
 
 let dpr = 1
-function resize(): void {
+let currentView: View | null = 'deck'
+function resize() {
   dpr = Math.min(2, window.devicePixelRatio || 1)
   const w = canvas.clientWidth
   const h = canvas.clientHeight
@@ -97,116 +103,123 @@ function resize(): void {
   canvas.height = Math.round(h * dpr)
   cam.resize(w, h)
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  if (currentView) frameView(currentView, true)
 }
 window.addEventListener('resize', resize)
 resize()
-
-/** Screen areas covered by UI chrome, so views are framed in the free part of the canvas. */
-function chromeInset() {
-  const narrow = window.innerWidth <= 760
-  const app = document.getElementById('app')
-  const panelOpen = !narrow && !(app?.classList.contains('panel-hidden') ?? false)
-  return { left: 0, right: panelOpen ? 352 : 0, top: narrow ? 90 : 64, bottom: narrow ? 76 + 0.42 * window.innerHeight : 76 }
-}
 
 function panelOpen(): boolean {
   return !document.getElementById('app')?.classList.contains('panel-hidden')
 }
 
-/** The inset is on screen: labels on, inside its zoom band, and the same pattern / recovery rule pattern.ts fades on. */
-function insetShown(t: number, insetBand: number): boolean {
-  if (!ui.showLabels || insetBand <= 0.01) return false
-  if (phaseAt(timeline, t)?.id === 'recovery') return true
-  return timeline.pattern.some(e => {
-    const s = samplePattern(e, t)
-    return !!s && s.leg !== 'none'
-  })
-}
-
-function goView(id: string, instant = false): void {
-  const v = VIEWS.find(x => x.id === id) ?? VIEWS[0]!
+function frameView(view: View, instant = false) {
+  currentView = view
   const target = new Camera()
   target.resize(cam.w, cam.h)
-  target.fit(v.minX, v.minY, v.maxX, v.maxY, 24, chromeInset())
+  const ins = viewportInsets(cam.w, cam.h, panelOpen())
+  if (typeof view === 'string') {
+    const v = VIEWS.find(x => x.id === view) ?? VIEWS[0]!
+    target.fit(v.minX, v.minY, v.maxX, v.maxY, 20, ins)
+  } else {
+    const { centre: p, width, height } = view
+    target.fit(p.x - width / 2, p.y - height / 2, p.x + width / 2, p.y + height / 2, 16, ins)
+  }
   const dur = tweenDuration(cam.zoom, target.zoom)
   if (instant || dur <= 0) {
     tween.cancel()
     cam.state = target.state
   } else tween.to(target.state, dur)
-  ui.follow = false
 }
-goView('deck', true)
 
-attachInput(
-  canvas,
-  cam,
-  tween,
-  () => {
-    ui.follow = false
-  },
-  screen => {
-    const t = clock.t
-    // 1. the pattern inset opens the whole-pattern view
-    const box = patternInsetBox(cam, panelOpen())
-    if (box && insetShown(t, zoomBands(cam.zoom).inset) && inBox(screen, box)) {
-      goView('pattern')
-      return
+const playback = new Playback(timeline, clock, frameView)
+function locate(id: string) {
+  const crew = timeline.crew.find(c => c.id === id)
+  const centre = crew ? sampleCrew(crew, clock.t) : jetWorldAt(timeline, id, clock.t)
+  if (centre) frameView({ centre, width: crew ? 110 : 210, height: crew ? 85 : 145 })
+}
+
+const panel = mountUI({
+  playback, ui, goView: frameView, views: VIEWS, locate,
+  resizeView: () => { if (currentView) frameView(currentView, true) },
+})
+
+function overInset(screen: Vec2) {
+  const box = patternInsetBox(cam, panelOpen())
+  if (!ui.showLabels || !box || zoomBands(cam.zoom).inset <= 0.01 || !inBox(screen, box)) return false
+  if (phaseAt(timeline, clock.t)?.id === 'recovery') return true
+  return timeline.pattern.some(e => {
+    const s = samplePattern(e, clock.t)
+    return !!s && s.leg !== 'none'
+  })
+}
+
+function hitTest(screen: Vec2, touch = false) {
+  if (!last) return null
+  if (last.f.b.scope > 0) {
+    const hit = hitScope(last.f, last.iris, last.air, screen)
+    if (hit) return hit
+  }
+  if (!last.f.b.world) return null
+  const aircraft = last.f.jets.find(({ a, s }) => s && hitAircraft(cam, a, s, screen))
+  // A precise dot hit beats a jet's bounding box. A generous snap radius is safe in open space.
+  let distance = Math.max(cam.zoom * 1.3, aircraft ? (touch ? 6 : 3) : (touch ? 13 : 7))
+  let hit = aircraft?.a.id ?? null
+  if (last.f.b.crew > 0.3) {
+    for (const c of timeline.crew) {
+      if (ui.highlightRoles && !ui.highlightRoles.has(c.role)) continue
+      const s = sampleCrew(c, clock.t)
+      if (!s) continue
+      const p = cam.worldToScreen(s)
+      const d = Math.hypot(p.x - screen.x, p.y - screen.y)
+      if (d < distance) { distance = d; hit = c.id }
     }
-    // 2. deck aircraft, 3. airborne silhouettes, 4. scope tracks
-    let hit: string | null = null
-    if (!last || last.f.b.world) {
-      for (const a of timeline.aircraft) {
-        const s = sampleAircraft(a, t)
-        if (s && hitAircraft(cam, a, s, screen)) {
-          hit = a.id
-          break
-        }
-      }
-    }
-    if (!hit && last) hit = hitAirborne(last.f, last.air, screen)
-    if (!hit && last && last.f.b.scope > 0) hit = hitScope(last.f, last.iris, last.air, screen)
-    ui.selectedAircraft = hit === ui.selectedAircraft ? null : hit
-    panel.refresh()
-  },
-)
+  }
+  return hit ?? hitAirborne(last.f, last.air, screen)
+}
+
+attachInput(canvas, cam, tween, () => {
+  currentView = null
+  panel.manual()
+}, (screen, touch) => {
+  if (overInset(screen)) {
+    panel.view('pattern')
+    return
+  }
+  const hit = hitTest(screen, touch)
+  if (hit || ui.selected) panel.select(hit === ui.selected ? null : hit)
+})
 
 function inBox(p: Vec2, b: { x: number; y: number; w: number; h: number }): boolean {
   return p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h
 }
 
-// pointer cursor over the inset (input.ts and the CSS own grab / grabbing)
 canvas.addEventListener('pointermove', e => {
-  const r = canvas.getBoundingClientRect()
-  const box = patternInsetBox(cam, panelOpen())
-  const over = !!box && insetShown(clock.t, zoomBands(cam.zoom).inset) && inBox({ x: e.clientX - r.left, y: e.clientY - r.top }, box)
-  canvas.style.cursor = over ? 'pointer' : ''
+  const point = { x: e.clientX, y: e.clientY }
+  canvas.style.cursor = !e.buttons && (overInset(point) || hitTest(point)) ? 'pointer' : ''
 })
-
-const panel = mountUI({ timeline, clock, ui, goView, views: VIEWS, cam, tween })
 
 // URL parameters for deep links and automated screenshots: ?t=120&view=bow&zoom=2&cx=800&cy=0&nointro=1
 {
   const q = query
   const t = Number(q.get('t'))
-  if (q.get('view')) goView(q.get('view')!, true)
+  if (q.get('view')) frameView(q.get('view')!, true)
   if (q.get('cx') && q.get('cy')) {
+    currentView = null
     cam.cx = Number(q.get('cx'))
     cam.cy = Number(q.get('cy'))
   }
   const z = Number(q.get('zoom'))
   if (z > 0 && z !== 1) {
-    // zoom about the centre of the free canvas (where goView framed the view), not the raw canvas centre under the panel
-    const ins = chromeInset()
+    // Zoom about the centre of the free canvas.
+    currentView = null
+    const ins = viewportInsets(cam.w, cam.h, panelOpen())
     cam.zoomAt({ x: ins.left + (cam.w - ins.left - ins.right) / 2, y: ins.top + (cam.h - ins.top - ins.bottom) / 2 }, z)
   }
-  if (Number.isFinite(t) && q.has('t')) clock.seek(t)
-  if (q.get('nointro')) {
-    document.querySelector('.intro')?.classList.add('hidden')
-    clock.playing = false
-  }
+  if (Number.isFinite(t) && q.has('t')) playback.seek(t)
+  if (q.get('tour') === '1') panel.guide(true)
   if (q.get('play')) clock.playing = true
   // dev hooks: sel=<modex> selects a jet, hl=yellow highlights the yellow shirts
-  if (q.get('sel')) ui.selectedAircraft = timeline.aircraft.find(a => a.modex === q.get('sel'))?.id ?? null
+  if (q.get('sel')) panel.select(q.get('sel'))
   if (q.get('hl') === 'yellow') ui.highlightRoles = new Set<CrewRole>(['director', 'shooter', 'handler', 'air-boss'])
   panel.refresh()
 }
@@ -234,8 +247,7 @@ let lastNow = performance.now()
 function frame(now: number): void {
   const dt = Math.min(0.1, (now - lastNow) / 1000)
   lastNow = now
-  const ended = clock.tick(dt)
-  if (ended) panel.refresh()
+  playback.tick(dt)
   tween.update(dt)
   perfBegin()
 
@@ -261,7 +273,8 @@ function frame(now: number): void {
   }
   const iris = irisGeometry(f)
   const air = airborneJets(f)
-  const selectedId = ui.selectedAircraft
+  const selectedId = playback.scene?.subject ?? ui.selected
+  const area = landingAreaAt(timeline, t)
   let followTarget: Vec2 | null = null
 
   if (f.b.world) {
@@ -273,6 +286,7 @@ function frame(now: number): void {
     drawShipUnder(f, DECK) // 6 sponsons, catwalk, net, grating
     drawDeck(f, DECK) // 7 surface, markings, JBDs, wires
     drawSkids(f) // 8
+    if (area && ui.showLanding) drawLandingArea(f, area)
     drawDeckFxUnder(f) // 9 blast-cone hatching, heat lines
     drawIsland(f, DECK) // 10
 
@@ -297,6 +311,7 @@ function frame(now: number): void {
       if (selected && s.visible) followTarget = { x: s.x, y: s.y }
     }
 
+    if (area && ui.showLanding) drawObstruction(f, area)
     drawDeckFxOver(f) // 14 steam, smoke, sparks, lights, speed lines
 
     // 15 crew, faded by the zoom band and skipped below it; nothing but labels is drawn over them
@@ -309,7 +324,8 @@ function frame(now: number): void {
         const s = sampleCrew(c, t)
         if (!s) continue
         crewStates.set(c.id, s)
-        drawCrew(cctx, cam, c, s, hl, f.reduced ? 0 : now / 1000) // cosmetic jiggle and pulse stop under reduced motion
+        if (c.id === selectedId) followTarget = s
+        drawCrew(cctx, cam, c, s, hl, f.reduced ? 0 : now / 1000, c.id === selectedId) // cosmetic jiggle and pulse stop under reduced motion
       }
       if (fading && crewLayer) {
         ctx.save()
@@ -324,7 +340,7 @@ function frame(now: number): void {
     const allControl = hl !== null && hl.has('director')
     for (const { a, s } of order) {
       if (!s || !s.visible || !s.director) continue
-      const strong = selectedId === a.id
+      const strong = selectedId === a.id || selectedId === s.director
       if (strong || allControl) drawControl(ctx, cam, a, s, crewStates, strong)
     }
     // 17 deck labels over the jets and crew so parked aircraft never hide them; hud.ts owns the cat tags
@@ -335,26 +351,29 @@ function frame(now: number): void {
     }
 
     drawAirborne(f, air, iris, selectedId) // 18
+    if (area && ui.showLanding) drawTailLabel(f, area)
   }
   if (f.b.scope > 0) drawScope(f, iris, air, selectedId) // 19
 
   // 20
   const open = panelOpen()
-  drawPatternInset(ctx, cam, timeline, t, { visible: ui.showLabels, panelOpen: open, alphaMul: f.b.inset })
-
-  // 21 scale bar: its right end and baseline in screen CSS px; bottom-right of the free canvas, above the
-  // transport bar (or the phone sheet), clear of the side panel; the inset sits bottom-left (top-right on phones)
-  const narrow = cam.w <= 760
-  drawScaleBar(f, {
-    right: cam.w - 16 - (open && !narrow ? 352 : 0),
-    bottom: cam.h - (narrow ? 76 + 0.42 * cam.h : 76) - 10,
+  drawPatternInset(ctx, cam, timeline, t, {
+    visible: ui.showLabels, panelOpen: open, alphaMul: f.b.inset,
+    highlight: area?.waveoff?.id ?? (area?.foul ? area.incoming?.id : selectedId ?? area?.incoming?.id),
   })
 
-  // follow the selected jet across bands: its deck sample while visible, else its pattern position
+  // 21 scale bar: its right end and baseline in screen CSS px; bottom-right of the free canvas, above the
+  // transport bar (or the phone sheet), clear of the side panel.
+  const ins = viewportInsets(cam.w, cam.h, open)
+  drawScaleBar(f, { right: cam.w - 16 - ins.right, bottom: cam.h - ins.bottom - 10 })
+
+  // Keep the selected person or jet centred in the visible part of the canvas.
   if (ui.follow && selectedId && !followTarget) followTarget = airbornePosition(f, selectedId)
   if (ui.follow && followTarget && !tween.active) {
-    cam.cx += (followTarget.x - cam.cx) * Math.min(1, dt * 4)
-    cam.cy += (followTarget.y - cam.cy) * Math.min(1, dt * 4)
+    currentView = null
+    const k = f.reduced ? 1 : Math.min(1, dt * 10)
+    cam.cx += (followTarget.x + ins.right / (2 * cam.zoom) - cam.cx) * k
+    cam.cy += (followTarget.y + (ins.bottom - ins.top) / (2 * cam.zoom) - cam.cy) * k
   }
 
   last = { f, iris, air }

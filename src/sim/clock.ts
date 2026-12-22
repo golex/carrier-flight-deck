@@ -5,7 +5,7 @@ export class Clock {
   playing = false
   duration: number
 
-  readonly speeds = [1, 2, 4, 8, 16] as const
+  readonly speeds: readonly number[] = [0.25, 0.5, 1, 2, 4, 8, 16]
 
   constructor(duration: number) {
     this.duration = duration
@@ -33,12 +33,12 @@ export class Clock {
   }
 
   faster(): void {
-    const i = this.speeds.indexOf(this.speed as (typeof this.speeds)[number])
+    const i = this.speeds.indexOf(this.speed)
     this.speed = this.speeds[Math.min(this.speeds.length - 1, i + 1)] ?? this.speed
   }
 
   slower(): void {
-    const i = this.speeds.indexOf(this.speed as (typeof this.speeds)[number])
+    const i = this.speeds.indexOf(this.speed)
     this.speed = this.speeds[Math.max(0, i - 1)] ?? this.speed
   }
 }

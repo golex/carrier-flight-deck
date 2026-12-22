@@ -91,6 +91,7 @@ export function drawCrew(
   s: CrewState,
   highlight: Set<CrewRole> | null,
   timeSec: number,
+  selected = false,
 ): void {
   const T = tokens()
   const z = cam.zoom
@@ -99,7 +100,7 @@ export function drawCrew(
   const sc = cam.worldToScreen({ x: s.x, y: s.y })
   // at whole-deck and phone zoom a smaller floor keeps a person well under half a jet's span
   const r = Math.max(z < 0.6 ? 1.3 : 2.2, 1.1 * z)
-  const dimmed = highlight !== null && !highlight.has(e.role)
+  const dimmed = !selected && highlight !== null && !highlight.has(e.role)
 
   ctx.save()
   ctx.globalAlpha = dimmed ? 0.18 : 1
@@ -123,6 +124,19 @@ export function drawCrew(
     ctx.lineWidth = Math.max(0.6, 0.35 * z)
     ctx.strokeStyle = T.deckEdge
     ctx.stroke()
+  }
+
+  if (selected) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(sc.x, sc.y, Math.max(7, r * 2.3), 0, Math.PI * 2)
+    ctx.strokeStyle = T.deckEdge
+    ctx.lineWidth = 4
+    ctx.stroke()
+    ctx.strokeStyle = T.markWhite
+    ctx.lineWidth = 2
+    ctx.stroke()
+    ctx.restore()
   }
 
   // heading tick at mid zoom and above

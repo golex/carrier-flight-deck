@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --import tsx --test tools/launch.test.mjs",
+    "test": "node --import tsx --test tools/launch.test.mjs tools/recovery.test.mjs",
+    "test:ui": "npm run build && node tools/ui.test.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"

@@ -1,5 +1,5 @@
 import type { Timeline } from '../types'
-import { PHASES, T_END } from './scenario'
+import { PHASES, RECOVERY, T_END, type RecoveryJet } from './scenario'
 import { buildPrelaunchAndLaunch } from './launch'
 import { buildRecovery } from './recovery'
 import { buildRespot } from './respot'
@@ -10,10 +10,10 @@ import { newWorld } from './world'
  * Builds the whole scenario as precomputed keyframe tracks. Each phase builder appends to the
  * shared World; the order matters only where one phase continues another's aircraft.
  */
-export function buildTimeline(): Timeline {
+export function buildTimeline(roster: readonly RecoveryJet[] = RECOVERY): Timeline {
   const w = newWorld()
   buildPrelaunchAndLaunch(w)
-  const pattern = buildRecovery(w)
+  const { pattern, recovery } = buildRecovery(w, roster)
   buildRespot(w)
   buildAmbient(w)
 
@@ -41,5 +41,6 @@ export function buildTimeline(): Timeline {
     equipment: w.eq.build(),
     events: w.log.build(),
     pattern,
+    recovery,
   }
 }

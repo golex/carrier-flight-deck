@@ -1,3 +1,4 @@
+import { viewportInsets } from './layout'
 import type { Camera } from './camera'
 import type { AircraftEntity, PatternEntity, Timeline } from '../sim/types'
 import { phaseAt, samplePattern, type PatternState } from '../sim/sample'
@@ -24,13 +25,13 @@ const DESK = { w: 320, h: 210 }
 const SMALL = { w: 240, h: 160 }
 const PHONE = { w: 200, h: 130 }
 const MARGIN = 16
-const BOTTOM_CLEAR = 92 // clear of the 48 px transport bar at bottom 16 px
-const PHONE_TOP = 64
+const BOTTOM_CLEAR = 122
+const PHONE_TOP = 8
 const PANEL_W = 352 // side panel width + gutter
 const HEADER_CLEAR = 130 // keep below the header block on desktop
 const PHONE_BREAK = 760 // matches the CSS media query
 const SMALL_W = 1024
-const SMALL_H = 700
+const SMALL_H = 910
 const TITLE_H = 22
 /** the `Whole pattern ⤢` footer strip */
 const FOOTER_H = 18
@@ -66,7 +67,8 @@ function layout(cam: Camera, panelOpen: boolean): { x: number; y: number; w: num
   const vw = cam.w
   const vh = cam.h
   if (vw <= PHONE_BREAK) {
-    // side panel moves to the bottom 42vh: inset goes top-right
+    // Suppress the inset when it would cover the central action on a short phone.
+    if (vw < 365 || vh - viewportInsets(vw, vh, panelOpen).bottom < 370) return null
     return { x: vw - MARGIN - PHONE.w, y: PHONE_TOP, w: PHONE.w, h: PHONE.h }
   }
   let size = vw < SMALL_W || vh < SMALL_H ? SMALL : DESK
@@ -102,7 +104,7 @@ export function drawPatternInset(
   cam: Camera,
   tl: Timeline,
   t: number,
-  opts: { visible: boolean; panelOpen: boolean; alphaMul: number },
+  opts: { visible: boolean; panelOpen: boolean; alphaMul: number; highlight?: string },
 ): void {
   // sample first: visibility depends on it
   const samples: { s: PatternState; heading: number }[] = []
@@ -266,7 +268,14 @@ export function drawPatternInset(
   // the taken boxes (the scope's data-block rule), then the same 8 further out, else the least-overlapping one
   const drawn = samples.filter(q => !(stacked && q.s.leg === 'marshal')).map(q => ({ ...q, sp: clampPt(P(q.s)) }))
   for (const { s, heading, sp } of drawn) {
-    ctx.fillStyle = s.leg === 'bolter' ? alertC : s.leg === 'departure' ? ink3 : blip
+    ctx.fillStyle = s.leg === 'bolter' || s.leg === 'waveoff' ? alertC : s.leg === 'departure' ? ink3 : blip
+    if (s.aircraftId === opts.highlight) {
+      ctx.strokeStyle = s.leg === 'waveoff' ? alertC : T.markYellow
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.arc(sp.x, sp.y, 7, 0, Math.PI * 2)
+      ctx.stroke()
+    }
     chevron(ctx, sp, heading)
     taken.push({ x0: sp.x - 4, y0: sp.y - 4, x1: sp.x + 4, y1: sp.y + 4 })
   }
@@ -316,7 +325,7 @@ export function drawPatternInset(
     ctx.lineWidth = 3
     ctx.strokeStyle = bg
     ctx.strokeText(label, b.x0, (b.y0 + b.y1) / 2)
-    ctx.fillStyle = s.leg === 'bolter' ? alertC : ink
+    ctx.fillStyle = s.leg === 'bolter' || s.leg === 'waveoff' ? alertC : ink
     ctx.fillText(label, b.x0, (b.y0 + b.y1) / 2)
     taken.push(b)
     labels.push(b)

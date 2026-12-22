@@ -176,6 +176,9 @@ export interface SimEvent {
   kind: EventKind
   /** one-line headline for the ticker, e.g. "Cat 1 — 203 away" */
   text: string
+  /** Subject and chapter for camera cues, independent of the displayed wording. */
+  aircraftId?: string
+  chapter?: 'hung-wire' | 'elevator' | 'tow' | 'fuel' | 'reload' | 'retry' | 'handoff' | 'release' | 'side-hold'
   /** optional focus point for the "follow" camera */
   focus?: Vec2
   /** optional detail for the panel */
@@ -192,7 +195,7 @@ export interface PatternKeyframe {
   y: number
   /** altitude feet, informational */
   alt: number
-  leg: 'marshal' | 'initial' | 'break' | 'downwind' | 'abeam' | 'ninety' | 'groove' | 'departure' | 'bolter' | 'none'
+  leg: 'marshal' | 'initial' | 'break' | 'downwind' | 'abeam' | 'ninety' | 'groove' | 'departure' | 'bolter' | 'waveoff' | 'none'
 }
 
 export interface PatternEntity {
@@ -200,7 +203,30 @@ export interface PatternEntity {
   track: PatternKeyframe[]
 }
 
+/** Timing from the same pass that writes aircraft, gear and crew tracks. */
+export type RecoveryPass = {
+  id: string
+  /** Scheduled touchdown, even when the approach is discontinued. */
+  touchdown: number
+  decision: number
+} & (
+  | { kind: 'waveoff'; blockedBy: string }
+  | { kind: 'bolter'; green: number }
+  | {
+      kind: 'trap'
+      wire: number
+      engage: number
+      hungAt?: number
+      wireClear: number
+      retract: number
+      reset: number
+      tailClear: number
+      green: number
+    }
+)
+
 export interface Timeline {
+  recovery: RecoveryPass[]
   duration: number
   phases: Phase[]
   aircraft: AircraftEntity[]

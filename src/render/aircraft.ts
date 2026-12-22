@@ -73,13 +73,18 @@ export function drawAircraft(
     ctx.lineTo(-spec.length / 2 - len, 1.2)
     ctx.lineTo(-spec.length / 2 + 2, 3.2)
     ctx.closePath()
+    ctx.stroke()
     ctx.fill()
     ctx.globalAlpha = 1
   }
 
-  const fill = opts.dim ? T.jet2 : T.jet
+  const parked = s.status === 'parked' || s.status === 'manned'
+  const fill = (opts.dim || parked) && !opts.selected ? T.jet2 : T.jet
   ctx.fillStyle = fill
-  ctx.globalAlpha = opts.dim ? 0.55 : 1
+  ctx.globalAlpha = opts.dim && !opts.selected ? 0.45 : 1
+  ctx.lineJoin = 'round'
+  ctx.lineWidth = (opts.selected ? 2.4 : 1.4) / z
+  ctx.strokeStyle = opts.selected ? T.markYellow : T.deckEdge
 
   // low zoom: a simple arrow-like silhouette reads better than detail
   if (z < 0.35) {
@@ -102,6 +107,7 @@ export function drawAircraft(
     ctx.translate(0, hinge)
     ctx.scale(1, sy)
     ctx.translate(0, -hinge)
+    ctx.stroke(parts.wingOuterR)
     ctx.fill(parts.wingOuterR)
     if (parts.podR) {
       ctx.fillStyle = T.jetPod
@@ -115,6 +121,7 @@ export function drawAircraft(
     ctx.translate(0, -hinge)
     ctx.scale(1, sy)
     ctx.translate(0, hinge)
+    ctx.stroke(parts.wingOuterL)
     ctx.fill(parts.wingOuterL)
     if (parts.podL) {
       ctx.fillStyle = T.jetPod
@@ -122,6 +129,10 @@ export function drawAircraft(
       ctx.fillStyle = fill
     }
     ctx.restore()
+  }
+  // Stroke under the joined parts so the outside edge reads against both paint and skid marks.
+  for (const k of ['stabR', 'stabL', 'wingInnerR', 'wingInnerL', 'fuselage']) {
+    if (parts[k]) ctx.stroke(parts[k]!)
   }
   for (const k of ORDER) {
     const p = parts[k]
@@ -154,10 +165,19 @@ export function drawAircraft(
   ctx.globalAlpha = 1
   if (opts.selected) {
     ctx.strokeStyle = T.markYellow
-    ctx.lineWidth = 1.2 / Math.max(0.3, Math.min(1, z))
-    ctx.setLineDash([3, 2])
-    ctx.strokeRect(-spec.length / 2 - 4, -spec.span / 2 - 4, spec.length + 8, spec.span + 8)
-    ctx.setLineDash([])
+    // Thin corner marks follow the actual wing fold. A continuous dashed
+    // enclosure here could be mistaken for the landing-area obstruction.
+    const x = spec.length / 2 + 4
+    const y = (spec.spanFolded + s.wingSpread * (spec.span - spec.spanFolded)) / 2 + 4
+    const arm = Math.min(9, Math.max(4, 11 / z))
+    ctx.lineWidth = 1.6 / z
+    ctx.beginPath()
+    for (const u of [-1, 1]) for (const v of [-1, 1]) {
+      ctx.moveTo(u * (x - arm), v * y)
+      ctx.lineTo(u * x, v * y)
+      ctx.lineTo(u * x, v * (y - arm))
+    }
+    ctx.stroke()
   }
   ctx.restore()
 
@@ -172,23 +192,25 @@ export function drawAircraft(
   }
 
   // modex label (upright, not rotated)
-  if (opts.showModex && z > 1.6) {
+  if (opts.showModex && (opts.selected || z > 1.6)) {
     ctx.save()
     ctx.font = `${Math.max(9, Math.min(12, 6 + z * 2))}px ${T.fontMono}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.globalAlpha = Math.min(1, (z - 1.6) * 1.5)
+    ctx.globalAlpha = opts.selected ? 1 : Math.min(1, (z - 1.6) * 1.5)
     // above the jet's screen-space half-height at its heading, so a jet pointing across the deck keeps it off nose and tail
     const h = (s.heading * Math.PI) / 180
     const hh = Math.abs(Math.sin(h)) * spec.length / 2 + Math.abs(Math.cos(h)) * spec.span / 2
     const ly = sc.y - (hh + 5) * z
+    // Put an inspected jet's number inside its fuselage at close range, away from hand signals.
+    const labelY = opts.selected && z >= 2.5 ? sc.y : ly
     // dark halo so the white number reads on the deck and on the light sea
     ctx.lineJoin = 'round'
     ctx.lineWidth = 3
     ctx.strokeStyle = T.deckEdge
-    ctx.strokeText(e.modex, sc.x, ly)
+    ctx.strokeText(e.modex, sc.x, labelY)
     ctx.fillStyle = T.markWhite
-    ctx.fillText(e.modex, sc.x, ly)
+    ctx.fillText(e.modex, sc.x, labelY)
     ctx.restore()
   }
 }
@@ -203,5 +225,6 @@ export function hitAircraft(cam: Camera, e: AircraftEntity, s: AircraftState, sc
   const r = (-s.heading * Math.PI) / 180
   const lx = dx * Math.cos(r) - dy * Math.sin(r)
   const ly = dx * Math.sin(r) + dy * Math.cos(r)
-  return Math.abs(lx) <= spec.length / 2 + 3 && Math.abs(ly) <= spec.span / 2 + 3
+  const halfWidth = (spec.spanFolded + s.wingSpread * (spec.span - spec.spanFolded)) / 2
+  return Math.abs(lx) <= spec.length / 2 + 3 && Math.abs(ly) <= halfWidth + 3
 }

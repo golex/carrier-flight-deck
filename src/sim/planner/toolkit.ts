@@ -212,6 +212,18 @@ function segmentsCross(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
   return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0
 }
 
+function needsBowDetour(from: Vec2, to: Vec2) {
+  return segmentsCross(from, to, BOW_CUT[0], BOW_CUT[1])
+    && dist(from, BOW_CUT_WAYPOINT) > 0.5 && dist(to, BOW_CUT_WAYPOINT) > 0.5
+}
+
+/** Scheduling and walking must agree about the detour at the starboard deck edge. */
+export function walkDistance(from: Vec2, to: Vec2) {
+  return needsBowDetour(from, to)
+    ? dist(from, BOW_CUT_WAYPOINT) + dist(BOW_CUT_WAYPOINT, to)
+    : dist(from, to)
+}
+
 export class CrewBuilder {
   readonly kf: CrewKeyframe[] = []
   pos: Vec2
@@ -285,7 +297,7 @@ export class CrewBuilder {
   walkTo(to: Vec2, speed = WALK_SPEED, action: CrewAction = 'walk'): number {
     const d = dist(this.pos, to)
     if (d < 0.5) return this.t
-    if (segmentsCross(this.pos, to, BOW_CUT[0], BOW_CUT[1]) && dist(this.pos, BOW_CUT_WAYPOINT) > 0.5 && dist(to, BOW_CUT_WAYPOINT) > 0.5) {
+    if (needsBowDetour(this.pos, to)) {
       this.walkTo(BOW_CUT_WAYPOINT, speed, action)
       return this.walkTo(to, speed, action)
     }
@@ -296,13 +308,13 @@ export class CrewBuilder {
     this.pos = { ...to }
     this.key(this.t + d / speed)
     this.action = 'idle'
+    this.key(this.t)
     return this.t
   }
 
   /** Walk so as to arrive exactly at time tArrive (waits first if there is slack). */
   arriveAt(to: Vec2, tArrive: number, speed = WALK_SPEED, action: CrewAction = 'walk'): this {
-    const d = dist(this.pos, to)
-    const dur = d / speed
+    const dur = walkDistance(this.pos, to) / speed
     this.holdUntil(Math.max(this.t, tArrive - dur))
     this.walkTo(to, speed, action)
     return this

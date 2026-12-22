@@ -12,6 +12,7 @@ import { catStatusAt } from './fxIndex'
 import type { CatId, CatWord } from './frame'
 import { DECK } from '../data/deck'
 import { cssVar, tokens } from './tokens'
+import { viewportInsets } from './layout'
 import { deckStatusAt } from './ship'
 
 /** Screen px; r = 0 when closed. */
@@ -70,10 +71,9 @@ function dir(bearingDeg: number): Vec2 {
 /** The canvas area not covered by DOM chrome (header, side panel or phone sheet, transport bar). */
 export function freeRect(f: Frame): Box {
   const { w, h } = f.cam
-  const narrow = w <= 760
   const app = typeof document !== 'undefined' ? document.getElementById('app') : null
-  const panelOpen = !narrow && !(app?.classList.contains('panel-hidden') ?? false)
-  return { x0: 8, y0: narrow ? 90 : 64, x1: w - (panelOpen ? 352 : 0) - 8, y1: h - (narrow ? 76 + 0.42 * h : 76) }
+  const ins = viewportInsets(w, h, !app?.classList.contains('panel-hidden'))
+  return { x0: 8, y0: ins.top, x1: w - ins.right - 8, y1: h - ins.bottom }
 }
 
 function inside(b: Box, p: Vec2, m = 0): boolean {
@@ -134,7 +134,7 @@ interface Track {
   sp: Vec2
   heading: number // deg
   alt: number
-  leg: PatternKeyframe['leg'] | 'waveoff'
+  leg: PatternKeyframe['leg']
   stacked: boolean
   alert: AlertEv | null
 }
@@ -392,7 +392,7 @@ export function drawScope(f: Frame, iris: Iris, air: AirJet[], selected: string 
     .filter(t => !t.stacked)
     .sort((p, q) => (p.id === selected ? -1 : q.id === selected ? 1 : (p.alert ? 0 : 1) - (q.alert ? 0 : 1)))
   for (const t of prio) {
-    const l2 = t.alert ? (t.alert.kind === 'bolter' ? 'BOLTER' : 'WAVE OFF') : `${String(Math.max(0, Math.round(t.alt / 100))).padStart(3, '0')} ${t.leg === 'waveoff' ? 'WO' : LEG_CODE[t.leg]}`.trimEnd()
+    const l2 = t.alert ? (t.alert.kind === 'bolter' ? 'BOLTER' : 'WAVE OFF') : `${String(Math.max(0, Math.round(t.alt / 100))).padStart(3, '0')} ${LEG_CODE[t.leg]}`.trimEnd()
     const lines = [`${t.modex} ${typeLetter(t.type)}`, l2]
     const w = Math.max(...lines.map(l => textW(ctx, l))) + BLOCK_PAD * 2
     const h = lines.length * LINE_H + BLOCK_PAD * 2

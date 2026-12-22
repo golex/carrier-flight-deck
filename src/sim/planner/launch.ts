@@ -456,10 +456,11 @@ export function buildPrelaunchAndLaunch(w: World): void {
       log.add(S1 - 9, 'crew', `Cat ${L.cat} · SUSPEND. The right burner failed to light.`, {
         focus: cat.aircraftPos,
         detail: 'The starboard checker crosses both arms. The red light at deck edge stops this cat even though the island beacon is green. The pilot holds power until the shuttle is clear and the shooter steps in front.',
-        narration: 'suspend',
+        narration: 'suspend', aircraftId: L.modex,
       })
       log.add(S - 45, 'crew', `Cat ${L.cat} · Suspend cleared. ${L.modex} gets another run.`, {
         focus: cat.aircraftPos,
+        chapter: 'retry', aircraftId: L.modex,
         detail: 'The blast deflector stayed up. Watch for a fresh cat-ready signal, another handoff and both burners lighting this time.',
       })
       eq.shuttle(L.cat, S - 45, 0, 3)
@@ -489,7 +490,7 @@ export function buildPrelaunchAndLaunch(w: World): void {
         detail: 'The shooter uses weight and wind over deck, correcting for density altitude and catapult temperature (ELONG). Center Deck sets the capacity selector valve (CSV). The panel operator below calculates the steam setting independently. Both must agree.',
       })
       log.add(S - 28, 'crew', `Cat ${L.cat} · Tension on ${L.modex}`, {
-        focus: cat.aircraftPos, narration: 'tension',
+        focus: cat.aircraftPos, narration: 'tension', aircraftId: L.modex,
         detail: 'The shooter checks both green lights, the flaps, pins, panels, checkers and raised blast deflector before signalling tension. Topside checks the holdback under load and runs clear. Only then does the director pass the jet to the shooter.',
       })
       log.add(S - 7, 'crew', `The bow shooter returns ${L.modex}’s salute`, {
@@ -515,6 +516,7 @@ export function buildPrelaunchAndLaunch(w: World): void {
     log.add(S, 'cat', `Cat ${L.cat} — ${L.modex} away${L.tanker ? ' (recovery tanker)' : ''}${L.suspend ? ' on the re-run' : ''}`, {
       focus: cat.aircraftPos,
       detail: `${L.type === 'EA18G' ? 'EA-18G Growler' : L.type === 'FA18F' ? 'F/A-18F Super Hornet' : 'F/A-18E Super Hornet'}, ${L.squadron}. 0 to about 150 knots in two seconds over a 310 ft stroke.`,
+      aircraftId: L.modex,
       narration: idx === 0 ? 'first-shot' : undefined,
     })
     // -- plane captain, blue shirts, director relay --------------------------------------------------------------
@@ -586,7 +588,8 @@ export function buildPrelaunchAndLaunch(w: World): void {
     // -- catapult crew around the jet -------------------------------------------------------------------
     const A = { ...cat.aircraftPos, heading: cat.heading }
     const back = (cat.heading + 180) % 360
-    cc.director.holdUntil(S1 - 90).walkTo(rel(A, 35, 0))
+    // The cat director must be in place before the queue director points.
+    cc.director.arriveAt(rel(A, 35, 0), Math.min(S1 - 90, tApproach - 1))
     cc.director.act('direct', back)
     for (const [chk, cs] of [[cc.checkers[0], 1], [cc.checkers[1], -1]] as const) {
       chk.arriveAt(rel(queuePose, -4, cs * 27), tQ + 2)

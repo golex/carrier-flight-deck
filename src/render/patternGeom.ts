@@ -55,5 +55,5 @@ export function racetrack(P: (nm: Vec2) => Vec2): Path2D {
 
 export const LEG_CODE: Record<PatternKeyframe['leg'], string> = {
   marshal: 'MSHL', initial: 'INIT', break: 'BRK', downwind: 'DNWD', abeam: '180', ninety: '90',
-  groove: 'GRV', departure: 'DEP', bolter: 'BLTR', none: '',
+  groove: 'GRV', departure: 'DEP', bolter: 'BLTR', waveoff: 'WO', none: '',
 }

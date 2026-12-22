@@ -6,7 +6,7 @@ export function attachInput(
   cam: Camera,
   tween: CameraTween,
   onInteract: () => void,
-  onClick: (screen: { x: number; y: number }) => void,
+  onClick: (screen: { x: number; y: number }, touch: boolean) => void,
 ): void {
   let dragging = false
   let moved = false
@@ -23,6 +23,7 @@ export function attachInput(
       last = { x: e.clientX, y: e.clientY }
       canvas.classList.add('dragging')
     } else if (pointers.size === 2) {
+      moved = true
       const [a, b] = [...pointers.values()]
       pinchDist = Math.hypot(a!.x - b!.x, a!.y - b!.y)
     }
@@ -59,7 +60,7 @@ export function attachInput(
     pointers.delete(e.pointerId)
     if (pointers.size < 2) pinchDist = 0
     if (pointers.size === 0) {
-      if (dragging && !moved) onClick({ x: e.clientX, y: e.clientY })
+      if (dragging && !moved && e.type === 'pointerup') onClick({ x: e.clientX, y: e.clientY }, e.pointerType === 'touch')
       dragging = false
       canvas.classList.remove('dragging')
     }

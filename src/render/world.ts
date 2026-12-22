@@ -34,9 +34,10 @@ export function withWorld(ctx: CanvasRenderingContext2D, cam: Camera, dpr: numbe
 export function aircraftShadowHeight(s: AircraftState): { h: number; onSea: boolean } {
   const off = s.x < 0 || s.x > 1092
   let hDeck = 6
-  if (s.status === 'groove' || s.status === 'waveoff') hDeck = 10 + Math.max(0, -s.x) * 0.0612 // tan 3.5 deg
+  if (s.status === 'groove') hDeck = 10 + Math.max(0, -s.x) * 0.0612 // tan 3.5 deg
   if (s.status === 'shot' || s.status === 'airborne') hDeck = 6 + Math.max(0, s.x - 1092) * 0.15
-  if ((s.status === 'bolter' || s.status === 'waveoff') && s.x > 700) hDeck = Math.max(hDeck, 6 + (s.x - 700) * 0.08)
+  if (s.status === 'waveoff') return { h: 380 + s.x * 0.046, onSea: off }
+  if (s.status === 'bolter' && s.x > 700) hDeck = Math.max(hDeck, 6 + (s.x - 700) * 0.08)
   return off ? { h: hDeck + DECK_H, onSea: true } : { h: hDeck, onSea: false }
 }
 

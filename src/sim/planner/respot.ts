@@ -2,7 +2,7 @@ import type { AircraftKeyframe, AircraftStatus, CrewAction, Vec2 } from '../type
 import type { Pose } from '../../data/deckTypes'
 import { DECK, slot as slotOf } from '../../data/deck'
 import { dist, headingTo, lerp, lerpHeading, offset, pathToKeyframes, segmentAt, taxiPath, type PathPoint } from '../track'
-import { RECOVERY, T_END, T_RESPOT_NARRATION, T_RESPOT_START } from './scenario'
+import { T_END, T_RESPOT_NARRATION, T_RESPOT_START } from './scenario'
 import { AircraftBuilder, CrewBuilder, RUN_SPEED, TOW_SPEED, VehicleBuilder, WALK_SPEED, rel } from './toolkit'
 import { zoneOf, type World } from './world'
 
@@ -502,7 +502,7 @@ export function buildRespotWith(w: World, towTable: readonly { from: string; to:
   const { log } = w
 
   log.add(T_RESPOT_START, 'phase', "Respot: the Handler's plan goes onto the Ouija board.", {
-    detail: 'The recovered jets are packed nose-aft on the bow. They are towed off the outermost row first, into the launch spot for Event N+1: stern, finger and El 4, the deck edge, the six-pack spun to face the waist.',
+    detail: 'The last jets are joining the bow pack. They are towed off the outermost row first, into the launch spot for Event N+1: stern, finger and El 4, the deck edge, the six-pack spun to face the waist.',
   })
 
   // ---- elevators early (§6.4 order (2), §6.2 T+26-40): the down jet on E2A goes below before the tows -------
@@ -512,7 +512,7 @@ export function buildRespotWith(w: World, towTable: readonly { from: string; to:
     downJet.holdUntil(STRIKE_BELOW.t + STRIKE_BELOW.ride)
     downJet.depart() // on the hangar deck, out of the picture
     log.add(STRIKE_BELOW.t, 'crew', `Elevator 2: three horn blasts. ${downJet.modex} is struck below to the hangar.`, {
-      focus: below,
+      focus: below, chapter: 'elevator', aircraftId: downJet.id,
       detail: 'Elevators run early in the respot: the down jets go to the hangar and spares come up (two to four trips), before the tows fill the deck edge.',
     })
   }
@@ -527,18 +527,9 @@ export function buildRespotWith(w: World, towTable: readonly { from: string; to:
   // ---- the recovered jets: read where recovery left them ----------------------------------------------
   const jets = new Map<string, AircraftBuilder>()
   for (const T of towTable) {
-    const R = RECOVERY.find(r => r.slot === T.from)
-    if (!R) throw new Error(`respot: no recovered jet for ${T.from}`)
-    const ab = w.aircraft.get(R.modex)
-    if (!ab) throw new Error(`respot: aircraft ${R.modex} missing`)
-    const s = slotOf(T.from)
-    if (ab.status === 'airborne' || dist(ab.pose, s) > 40) {
-      // recovery has not parked this jet (stub or overrun): place it chained in its bow slot
-      ab.holdUntil(Math.max(T_TOWS_EARLIEST - 60, ab.t))
-      ab.jumpTo({ x: s.x, y: s.y, heading: s.heading })
-      ab.set({ status: 'parked', wings: 'folded', hook: false, launchBar: false, power: 0 })
-      ab.key(ab.t)
-    }
+    const spot = slotOf(T.from)
+    const ab = [...w.aircraft.values()].find(a => a.status === 'parked' && dist(a.pose, spot) < 1)
+    if (!ab) throw new Error(`respot: no parked aircraft at ${T.from}`)
     jets.set(T.from, ab)
   }
 
@@ -646,7 +637,7 @@ export function buildRespotWith(w: World, towTable: readonly { from: string; to:
     const s = slotOf(T.to)
     const area = DECK.areas.find(a => a.id === s.area)?.name ?? s.area.replace('el-', 'elevator ')
     log.add(T.tMove, 'taxi', `Tractor tows ${T.modex} from ${T.from} to ${area}`, {
-      focus: T.start,
+      focus: T.start, chapter: 'tow', aircraftId: T.ab.id,
       detail: T.to.startsWith('FT')
         ? 'Pulled out of the bow pack, swung round in the empty waist, then pushed tail-first down the landing area so the jet faces forward with its tail over the ramp.'
         : T.to.startsWith('SP')
@@ -789,7 +780,7 @@ export function buildRespotWith(w: World, towTable: readonly { from: string; to:
     team.nozzle.walkTo(st)
     team.op.act('idle')
     team.nozzle.act('idle')
-    if (j === 0) log.add(start, 'crew', `Grapes cold-fuel ${T.modex} on ${T.to} from station ${st.id}`, { focus: T.final, detail: 'A jet with a fuel hose on it is service-locked: it cannot be moved, and a hose across a lane blocks that lane.' })
+    if (j === 0) log.add(start, 'crew', `Grapes cold-fuel ${T.modex} on ${T.to} from station ${st.id}`, { focus: T.final, chapter: 'fuel', aircraftId: T.ab.id, detail: 'A jet with a fuel hose on it is service-locked: it cannot be moved, and a hose across a lane blocks that lane.' })
   })
   fuelTeams.forEach(team => {
     if (team.nozzle.t < T_END - 60) team.nozzle.walkTo(team.home[0])
@@ -815,7 +806,7 @@ export function buildRespotWith(w: World, towTable: readonly { from: string; to:
       o.holdUntil(start + ARM_S)
       o.act('idle')
     })
-    if (j === 0) log.add(start, 'crew', `Ordnance loads ${T.modex} on ${T.to}`, { focus: T.final, detail: 'Weapons are loaded but not armed; arming happens on the catapult, with the launch bar in the shuttle.' })
+    if (j === 0) log.add(start, 'crew', `Ordnance loads ${T.modex} on ${T.to}`, { focus: T.final, chapter: 'reload', aircraftId: T.ab.id, detail: 'Weapons are loaded but not armed; arming happens on the catapult, with the launch bar in the shuttle.' })
   })
   ordies.forEach((o, i) => {
     if (o.t < T_END - 60) o.walkTo(ordHome[i]!)
@@ -845,7 +836,7 @@ export function buildRespotWith(w: World, towTable: readonly { from: string; to:
     if (m.t < T_END - 60) m.walkTo(maintHome[i]!)
   })
 
-  log.add(T_END - 60, 'info', 'Deck spotted for Event N+1. Man aircraft in 45 minutes.', {
+  log.add(T_END - 40, 'info', 'Deck spotted for Event N+1. Man aircraft in 45 minutes.', {
     narration: 'cycle-end',
     detail: 'Twelve jets in the launch spot, fuelled, loaded and chained. The cycle repeats: start the go, launch Event N+1, recover Event N.',
   })

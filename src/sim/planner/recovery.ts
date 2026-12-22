@@ -1,11 +1,12 @@
 import type { Pose } from '../../data/deckTypes'
-import type { AircraftKeyframe, AircraftStatus, CrewAction, PatternEntity, PatternKeyframe, Vec2 } from '../types'
+import type { AircraftKeyframe, AircraftStatus, CrewAction, PatternEntity, PatternKeyframe, RecoveryPass, Vec2 } from '../types'
 import { DECK, foulLineY, laPoint, slot as slotOf } from '../../data/deck'
 import { dist, headingTo, lerpHeading, offset, taxiPath, type PathPoint } from '../track'
-import { LAUNCHERS, RECOVERY, T_FIRST_SHOT, T_GREEN_DECK, T_RECOVERY_COMPLETE, type RecoveryJet } from './scenario'
-import { AircraftBuilder, CrewBuilder, RUN_SPEED, VehicleBuilder, WALK_SPEED, rel } from './toolkit'
+import { BOW_SLOTS, LAUNCHERS, T_END, T_FIRST_SHOT, T_GREEN_DECK, T_RECOVERY_COMPLETE, type RecoveryJet } from './scenario'
+import { AircraftBuilder, CrewBuilder, RUN_SPEED, VehicleBuilder, WALK_SPEED, rel, walkDistance } from './toolkit'
 import type { World } from './world'
 import { sampleAircraft } from '../sample'
+import { HALF_FOLDED, HOOK_AFT, tailCorners, WAVEOFF_EXIT_S, WIRE_RUN_S } from '../recovery'
 
 /**
  * Recovery phase: waist secure and green deck, the Case I passes (traps, one bolter, one foul-deck
@@ -20,13 +21,14 @@ import { sampleAircraft } from '../sample'
 
 // ---- touchdown and rollout (§1.4, §1.5, §5.3 steps 11-13) ----------------------------------------------
 
-/** the jet appears this long before touchdown, this far aft of the ramp along the landing centreline */
+/** Simulated half-mile check, seconds before the scheduled touchdown. */
+const DECISION_LEAD = 15
+const DECISION_NM = 0.5
+/** The jet enters the close deck view this far aft of the ramp on a normal approach. */
 const GROOVE_VISIBLE_S = 6
 const GROOVE_S0 = -1250
 /** touchdown aim point, s along the landing centreline (§1.4) */
 const TOUCHDOWN_S = 230
-/** the hook point is 30 ft aft of the jet reference (mid-length) */
-const HOOK_AFT = 30
 /** ground speed at touchdown, ft/s (on-speed minus wind over deck) */
 const TOUCHDOWN_SPEED = 220
 /** hook runout and its duration (§1.5 rated runout: 344 ft in about 2 s; §1.15: about 315 ft) */
@@ -35,8 +37,6 @@ const ROLLOUT_S = 2.0
 /** rollback so the wire drops out of the hook (§5.3 step 13) */
 const ROLLBACK_FT = 5
 const ROLLBACK_S = 1.5
-/** wire runout ramp duration for the deck renderer */
-const WIRE_RUN_S = 1.6
 
 // ---- after the stop (§5.3 steps 14-22) -------------------------------------------------------------------
 
@@ -44,6 +44,7 @@ const WIRE_RUN_S = 1.6
 const GP_SPEED = 12
 const HOOK_UP_AFTER_GP = 0.5 // "hook up" as soon as he is in place
 /** hook runners run in only after the jet stops (§3), from the front and side */
+const HOOK_RUN_SPEED = 20 // ft/s, within the 15–20 ft/s hook-runner sprint (§5.3)
 const RUNNER_GO_AFTER_STOP = 0.5
 const RUNNER_CHECK_S = 3
 /** each hand signal (WIRE CLEAR to the gear puller, RETRACT to the deck edge, §5.3 steps 15 and 17) */
@@ -53,19 +54,19 @@ const HUNG_EXTRA_S = 18
 const HUNG_PULLBACK_FT = 4
 /** hold brakes -> off brakes about a second after WIRE CLEAR (§5.3 step 16) */
 const OFF_BRAKES_AFTER_CLEAR = 1
-/** wings fold on the move over WING_FOLD (12 s), starting about T+10 (§5.3 step 18) */
-const FOLD_S = 12
-const FOLD_SPEED = 5.5
+/** wings fold on the move over 10 s, starting about T+10 (§5.3 step 18) */
+const FOLD_S = 10
+const FOLD_SPEED = 7
 const RETRACT_S = 10
 /** speed out of the wires and up to the Box, and up the bow centreline (§1.15: 5-7 ft/s) */
-const EXIT_SPEED = 6
+const EXIT_SPEED = 7
 const BOW_SPEED = 6
 /** pause at each director handoff (§1.15 director rules: 0-3 s) */
 const HANDOFF_PAUSE = 2
-/** de-arm stop hold (§1.15: 30-90 s). 35 s, not 45: a longer hold keeps the next jet's tail across the foul line past the following jet's 1/2 nm decision point */
-const DEARM_HOLD = 35
+/** De-arm stop at the short end of the 30–90 s window (§1.15). */
+const DEARM_HOLD = 30
 /** the gear puller's follow offset from the jet reference: ahead of the left wingtip */
-const GP_FOLLOW: [number, number] = [28, -18]
+const GP_FOLLOW: [number, number] = [30, -24]
 /** longest a jet waits for the jet ahead before it gives up (keeps the search bounded) */
 const MAX_WAIT_S = 120
 /** directors stand clear of the folded wingtip (15.25 ft) by 10 ft */
@@ -118,6 +119,7 @@ const RECOVERY_CREW_WALK = 790
 /** static directors, offset from the §1.15 nodes so the jets pass them on the left at DIRECTOR_SIDE */
 const FLY2_DIRECTOR: Vec2 = { x: 690, y: -32 }
 const BOX_DIRECTOR: Vec2 = { x: 745, y: -8 }
+const SIDE_DIRECTOR: Vec2 = { x: 769, y: 86 }
 // starboard of the foul line, outside the must-be-clear landing area (§1.4, §6.1), 50 ft port of the Box lane
 const BOW_DIRECTOR_HOME: Vec2 = { x: 770, y: -45 }
 /** de-arm crew muster by the empty SP3 spot, starboard of the exit lane, so they never cross it */
@@ -134,7 +136,6 @@ const LAUNCH_CREW_CLEAR = 782
 const NM = 6076
 const RAMP_NM: Vec2 = { x: -546 / NM, y: 18.6 / NM }
 const FINAL_DEG = DECK.landingArea.angleDeg
-const GROOVE_NM = 0.75
 const INITIAL_START: Vec2 = { x: -3, y: 0.2 }
 const BREAK_POINT: Vec2 = { x: 0.2, y: 0.1 }
 const DOWNWIND_Y = -1.2
@@ -144,9 +145,12 @@ export const STACK_CENTRE: Vec2 = { x: 1.0, y: -1.5 }
 export const STACK_R = 1.5
 const STACK_ORBIT_S = 136 // 9.4 nm at about 250 kt
 const STACK_START = Math.max(0, T_GREEN_DECK - 200)
-const ALT = { stack: 2000, initial: 800, pattern: 600, ninety: 450, wake: 370 }
 /** backward from touchdown T: groove T-18, ninety T-30, the 180 at T-45, downwind from T-61, break T-75, initial T-100 */
 const P_GROOVE = 18
+// Keep the same closure rate up to the half-mile check in both runs.
+const GROOVE_NM = DECISION_NM * P_GROOVE / DECISION_LEAD
+const ALT = { stack: 2000, initial: 800, pattern: 600, ninety: 450, decision: 240 }
+const GROOVE_ALT = ALT.decision * P_GROOVE / DECISION_LEAD
 const P_NINETY = 30
 const P_ABEAM = 45
 const P_DOWNWIND = 61
@@ -163,9 +167,7 @@ const LA_HDG = DECK.landingArea.angleDeg
 const laPose = (s: number, right = 0): Pose => ({ ...laPoint(s, right), heading: LA_HDG })
 const tailOf = (p: Pose): Vec2 => offset(p, p.heading, -HOOK_AFT, 0)
 /** both aft corners of the folded footprint (60.3 x 30.5) are starboard of the foul line (§6.1: tail or wingtip across = foul deck) */
-const FOLDED_HALF_W = 15.25
-const tailClear = (p: Pose): boolean =>
-  [offset(p, p.heading, -HOOK_AFT, FOLDED_HALF_W), offset(p, p.heading, -HOOK_AFT, -FOLDED_HALF_W)].every(c => c.y > foulLineY(c.x))
+const tailClear = (p: Pose): boolean => tailCorners(p).every(c => c.y > foulLineY(c.x))
 const refAcross = (p: Pose): boolean => p.y > foulLineY(p.x)
 const ON_DECK = new Set<AircraftStatus>(['parked', 'manned', 'taxiing', 'towed'])
 const ACCEL = 1.2
@@ -234,19 +236,22 @@ function poseAt(kf: readonly AircraftKeyframe[], t: number): Pose {
   return { x: a.x, y: a.y, heading: a.heading }
 }
 
-/** First time at or after kf[i0] when pred holds (sampled every 0.25 s). */
+/** Find the first matching quarter-second interval, then refine to within 1 ms. */
 function firstTime(kf: readonly AircraftKeyframe[], i0: number, pred: (p: Pose) => boolean): number {
   const t0 = kf[i0]!.t
   const t1 = kf[kf.length - 1]!.t
-  for (let t = t0; t <= t1 + 1e-6; t += 0.25) if (pred(poseAt(kf, t))) return t
+  if (pred(poseAt(kf, t0))) return t0
+  for (let lo = t0; lo < t1; lo += 0.25) {
+    let hi = Math.min(lo + 0.25, t1)
+    if (!pred(poseAt(kf, hi))) continue
+    while (hi - lo > 0.001) {
+      const mid = (lo + hi) / 2
+      if (pred(poseAt(kf, mid))) hi = mid
+      else lo = mid
+    }
+    return hi
+  }
   return Infinity
-}
-
-/** Index of the last keyframe at or before t. */
-function indexAt(kf: readonly AircraftKeyframe[], t: number): number {
-  let i = 0
-  while (i + 1 < kf.length && kf[i + 1]!.t <= t + 1e-6) i++
-  return i
 }
 
 function inPolygon(p: Vec2, poly: readonly Vec2[]): boolean {
@@ -270,10 +275,8 @@ interface ActItem {
 class Acts {
   private items: ActItem[] = []
   constructor(readonly b: CrewBuilder, private readonly rest: CrewAction, private readonly restHeading?: number) {}
-  add(t0: number, t1: number, action: CrewAction, heading?: number): ActItem {
-    const it = { t0, t1, action, heading }
-    this.items.push(it)
-    return it
+  add(t0: number, t1: number, action: CrewAction, heading?: number): void {
+    this.items.push({ t0, t1, action, heading })
   }
   flush(): void {
     const b = this.b
@@ -292,11 +295,9 @@ const typeName = (R: RecoveryJet) => (R.type === 'EA18G' ? 'EA-18G Growler' : R.
 // ---- traffic: jets keep apart (a jet waits for the one ahead, §1.15 director rules) ---------------------------
 
 const HALF_LEN = 30.15
-const HALF_FOLDED = 15.25
 const HALF_SPREAD = 22.45
 const CLEARANCE = 1.5
 const TRAFFIC_DT = 0.5
-const TRAFFIC_END = 2400
 const onDeck = (s: AircraftStatus) => s !== 'airborne' && s !== 'groove' && s !== 'bolter' && s !== 'waveoff'
 
 interface Footprint {
@@ -381,7 +382,7 @@ class Traffic {
   private framesOf(ab: AircraftBuilder): (Footprint | null)[] {
     const c = this.cache.get(ab)
     if (c && c.n === ab.kf.length && c.tLast === ab.t) return c.frames
-    const frames = footprints(ab.kf, 0, Math.round(TRAFFIC_END / TRAFFIC_DT))
+    const frames = footprints(ab.kf, 0, Math.round(T_END / TRAFFIC_DT))
     this.cache.set(ab, { n: ab.kf.length, tLast: ab.t, frames })
     return frames
   }
@@ -392,7 +393,7 @@ class Traffic {
   /** the first jet (and time) in ab's way between t0 and t1, or null */
   blocker(ab: AircraftBuilder, t0: number, t1: number): { id: string; t: number } | null {
     const k0 = Math.ceil(t0 / TRAFFIC_DT)
-    const k1 = Math.min(Math.floor(t1 / TRAFFIC_DT), Math.round(TRAFFIC_END / TRAFFIC_DT))
+    const k1 = Math.min(Math.floor(t1 / TRAFFIC_DT), Math.round(T_END / TRAFFIC_DT))
     const mine = footprints(ab.kf, k0, k1)
     for (const other of this.all()) {
       if (other === ab) continue
@@ -429,23 +430,22 @@ function restore(ab: AircraftBuilder, s: Snap): void {
 
 interface Pass {
   R: RecoveryJet
-  idx: number
   T: number
   kind: 'trap' | 'bolter' | 'waveoff'
 }
 
 interface BowJob {
-  R: RecoveryJet
+  slot: string
   ab: AircraftBuilder
-  /** the jet whose bow leg must finish first (same column, forward slot, traps later) */
+  /** the slot whose bow leg must finish first (same column, forward slot, traps later) */
   after?: string
-  /** the Box director's 'direct' interval for this jet, extended to the moment it leaves the Box */
-  boxItem?: ActItem
+  /** The Box and side hold have independent directors. */
+  queue: Acts
 }
 
 // ---- builder ------------------------------------------------------------------------------------------
 
-export function buildRecovery(w: World): PatternEntity[] {
+export function buildRecovery(w: World, roster: readonly RecoveryJet[]) {
   const { log, eq } = w
   const preCrew = [...w.crew]
 
@@ -456,7 +456,7 @@ export function buildRecovery(w: World): PatternEntity[] {
   }
 
   // ---- aircraft: Event N-1, airborne until the groove -----------------------------------------------
-  for (const R of RECOVERY) {
+  for (const R of roster) {
     const ab = new AircraftBuilder(R.modex, R.type, R.modex, R.squadron, 1, laPose(GROOVE_S0), 'spread', 'airborne', 0)
     w.aircraft.set(R.modex, ab)
   }
@@ -573,6 +573,11 @@ export function buildRecovery(w: World): PatternEntity[] {
   boxDir.act('watch', 180)
   const boxActs = new Acts(boxDir, 'watch', 180)
 
+  const sideDir = mk('side-director', 'director', 'Side hold director', { x: 760, y: 118 }, -90, 'idle')
+  sideDir.holdUntil(RECOVERY_CREW_WALK + 5).walkTo(SIDE_DIRECTOR)
+  sideDir.act('watch', 210)
+  const sideActs = new Acts(sideDir, 'watch', 210)
+
   const bowDir = mk('bow-director', 'director', 'Fly 1 bow director', { x: 840, y: 66 }, -90, 'idle')
   bowDir.holdUntil(RECOVERY_CREW_WALK + 6).walkTo(BOW_DIRECTOR_HOME)
   bowDir.act('watch', 180)
@@ -600,16 +605,13 @@ export function buildRecovery(w: World): PatternEntity[] {
 
   // ---- passes ------------------------------------------------------------------------------------------
   const passes: Pass[] = []
-  RECOVERY.forEach((R, idx) => {
-    if (R.outcome === 'trap') passes.push({ R, idx, T: R.touchdown, kind: 'trap' })
-    else {
-      passes.push({ R, idx, T: R.touchdown, kind: R.outcome === 'bolter-then-trap' ? 'bolter' : 'waveoff' })
-      passes.push({ R, idx, T: R.secondPass ?? R.touchdown + 150, kind: 'trap' })
-    }
-  })
-  passes.sort((a, b) => a.T - b.T)
-  const lastTrapT = Math.max(...passes.filter(p => p.kind === 'trap').map(p => p.T))
-
+  const recovery: RecoveryPass[] = []
+  // Return slots are only flown if the first approach failed. The next jet gets
+  // the same decision time whether or not a wire hangs up.
+  const slots = roster.flatMap(R => [R.touchdown, ...(R.secondPass ? [R.secondPass] : [])].map(T => ({ R, T })))
+  slots.sort((a, b) => a.T - b.T)
+  const landed = new Set<string>()
+  let lastLanding: Exclude<RecoveryPass, { kind: 'waveoff' }> | undefined
   let trapNo = 0
   const pending = new Map<string, BowJob>()
   let bowFree = 0
@@ -618,47 +620,61 @@ export function buildRecovery(w: World): PatternEntity[] {
   const traffic = new Traffic(() => w.aircraft.values())
   const firstArmed = { done: false }
 
-  for (const P of passes) {
-    const { R, T } = P
+  for (const { R, T } of slots) {
+    if (landed.has(R.modex)) continue
     const ab = w.aircraft.get(R.modex)!
+    const decision = T - DECISION_LEAD
+    const approach = { id: R.modex, touchdown: T, decision }
+    // Green is computed below from tail geometry, wire reset and the clearance signal.
+    // This check runs for every pass, including retries and the potential bolter.
+    const blocker = lastLanding && decision < lastLanding.green ? lastLanding : null
+    const kind = blocker ? 'waveoff' : R.missesWire && T === R.touchdown ? 'bolter' : 'trap'
+    passes.push({ R, T, kind })
+    lsoCtl.add(T - P_GROOVE, blocker ? decision : T, 'pickle')
 
-    // -- the groove: appear 6 s out ----------------------------------------------------------------------
-    ab.jumpTo(laPose(GROOVE_S0))
-    ab.holdUntil(T - GROOVE_VISIBLE_S)
-    // the controlling LSO holds the pickle up through the groove; on a wave-off it is squeezed at the half-mile point
-    if (P.kind === 'waveoff') lsoCtl.add(T - P_GROOVE, T - 15, 'pickle')
-    else lsoCtl.add(T - P_GROOVE, T, 'pickle')
-
-    if (P.kind === 'waveoff') {
-      // foul deck at the 1/2 nm point: the previous jet's tail is still across the foul line (§6.1, §7)
+    if (blocker) {
+      recovery.push({ ...approach, kind: 'waveoff', blockedBy: blocker.id })
+      // Hand over from the pattern at the decision, not nine seconds later at deck entry.
+      ab.jumpTo(laPose(-DECISION_NM * NM))
+      ab.holdUntil(decision)
       ab.change({ status: 'waveoff', hook: true, power: 2, wings: 'spread' })
-      ab.moveStraight(laPoint(1050), 9.5, LA_HDG)
+      ab.moveStraight(laPoint(1050), DECISION_LEAD + WAVEOFF_EXIT_S, LA_HDG)
       ab.depart()
-      lsoCtl.add(T - 15, T - 11, 'wave-off')
-      log.add(T - 15, 'waveoff', `Wave off, foul deck — ${R.modex}`, {
-        focus: DECK.landingArea.aimPoint,
+      lsoCtl.add(decision, decision + 4, 'wave-off')
+      const reason = blocker.kind === 'trap' && decision < blocker.tailClear
+        ? `${blocker.id} is still across the foul line`
+        : blocker.kind === 'trap' && decision < blocker.reset
+          ? `the wire from ${blocker.id} is still retracting`
+          : `the deck has yet to be cleared after ${blocker.id}`
+      log.add(decision, 'waveoff', `Wave off, foul deck — ${R.modex}`, {
+        focus: DECK.iflols,
+        aircraftId: R.modex,
         narration: 'waveoff',
-        detail: `The jet ahead is still across the foul line when ${R.modex} reaches about half a mile (about 15 s to touchdown), so the controlling LSO hits the pickle: red wave-off lights. A foul-deck wave-off is not graded; the jet climbs straight ahead and comes back round in about two minutes.`,
+        detail: `At half a mile, ${reason}. The landing signal officer switches on the red lights. ${R.modex} climbs away without touching down and rejoins the pattern for another attempt.`,
       })
       continue
     }
 
+    ab.jumpTo(laPose(GROOVE_S0))
+    ab.holdUntil(T - GROOVE_VISIBLE_S)
     ab.change({ status: 'groove', hook: true, power: 1, wings: 'spread' })
     ab.moveStraight(laPoint(TOUCHDOWN_S), GROOVE_VISIBLE_S, LA_HDG)
     eq.deck(T, 'foul')
     agoActs.add(T, T + 2, 'direct')
     agEdgeActs.add(T - 18, T - 16, 'direct')
 
-    if (P.kind === 'bolter') {
+    if (kind === 'bolter') {
       // hook skip: already at MIL, full power and off the angle (§7)
       ab.change({ status: 'bolter', power: 2 })
       ab.moveStraight(laPoint(600), 1.7, LA_HDG)
       ab.moveStraight(laPoint(796 + 200), 1.6, LA_HDG)
       ab.depart()
-      eq.deck(T + 6, 'green')
+      lastLanding = { ...approach, kind, green: T + 6 }
+      recovery.push(lastLanding)
+      eq.deck(lastLanding.green, 'green')
       agoActs.add(T + 6, T + 8, 'direct')
       log.add(T, 'bolter', `Bolter, bolter, bolter — ${R.modex} goes around`, {
-        focus: laPoint(400),
+        focus: laPoint(400), aircraftId: R.modex,
         narration: 'bolter',
         detail: 'The hook skipped over the wires. The pilot went to full power at touchdown, as on every pass, so the jet simply flies off the angle and re-enters the downwind. There is no wire to retract, so the deck is clear again in seconds.',
       })
@@ -666,6 +682,7 @@ export function buildRecovery(w: World): PatternEntity[] {
     }
 
     // -- trap ------------------------------------------------------------------------------------------
+    landed.add(R.modex)
     trapNo++
     // §6.1: at touchdown no jet that has crossed the foul line may still have a tail corner across it
     for (const o of w.aircraft.values()) {
@@ -690,7 +707,7 @@ export function buildRecovery(w: World): PatternEntity[] {
     const post = rel(stop, 60, 18)
     const tGpIn = Math.max(gp.t, gpFreeAt, tStop) + dist(gp.pos, post) / GP_SPEED
     const hookPos = offset(stop, stop.heading, -HOOK_AFT - 5, 6)
-    const tRunnerIn = Math.max(runnerA.t, tStop + RUNNER_GO_AFTER_STOP) + dist(runnerA.pos, hookPos) / RUN_SPEED
+    const tRunnerIn = Math.max(runnerA.t, tStop + RUNNER_GO_AFTER_STOP) + dist(runnerA.pos, hookPos) / HOOK_RUN_SPEED
     const tWireClear = tRunnerIn + RUNNER_CHECK_S + extra
     const tRetract = tWireClear + SIGNAL_S
     ab.holdUntil(tGpIn + HOOK_UP_AFTER_GP).change({ hook: false })
@@ -707,12 +724,11 @@ export function buildRecovery(w: World): PatternEntity[] {
     agEdgeActs.add(tRetract, tRetract + 2, 'direct')
 
     // -- off brakes, hard right turn, fold on the move (§5.3 steps 16-19), out through the de-arm stop to the Box --------
-    const later = RECOVERY.find(K => {
-      if (K === R) return false
-      const ks = slotOf(K.slot)
-      const js = slotOf(R.slot)
-      const kT = K.secondPass ?? K.touchdown
-      return Math.abs(ks.y - js.y) < 1 && ks.x > js.x && kT > T
+    const slot = BOW_SLOTS[trapNo - 1]!
+    const later = BOW_SLOTS.slice(trapNo).find(next => {
+      const ks = slotOf(next)
+      const js = slotOf(slot)
+      return Math.abs(ks.y - js.y) < 1 && ks.x > js.x
     })
     const sideHold = !!later
     // every jet stops at the de-arm stop (SP1, §1.13): armed jets for the de-arm, the others only while the Box is busy
@@ -772,17 +788,15 @@ export function buildRecovery(w: World): PatternEntity[] {
     gp.walkTo(post, GP_SPEED)
     gp.act('direct', headingTo(post, stop))
     ab.handTo(gp.id, gp.t)
-    const iAcross = indexAt(ab.kf, tAcross)
-    const followFrom = ab.kf.slice(iMove, iAcross + 1)
-    const startPose = poseAt(ab.kf, tOff)
-    const gpStart = offset(startPose, startPose.heading, GP_FOLLOW[0], GP_FOLLOW[1])
-    gp.holdUntil(tOff - 1.5)
-    gp.walkTo(gpStart, 12)
-    gp.follow(followFrom, GP_FOLLOW[0], GP_FOLLOW[1], 'direct')
-    // at the foul line: a point at the Fly 2 director, who has the jet from here
-    gp.act('pass', headingTo(gp.pos, FLY2_DIRECTOR))
-    gp.holdUntil(gp.t + 1.5)
-    gp.act('idle')
+    // The crossing usually falls inside the long wing-fold segment. Walk to its
+    // interpolated endpoint so the pointing signal and control change are simultaneous.
+    const crossing = poseAt(ab.kf, tAcross)
+    const handoff = rel(crossing, ...GP_FOLLOW)
+    gp.holdUntil(tOff)
+    gp.pos = handoff
+    gp.heading = headingTo(handoff, crossing)
+    gp.key(tAcross)
+    gp.pass(FLY2_DIRECTOR, tAcross, 1.5, 'watch')
     ab.handTo(fly2.id, tAcross)
     // clear deck forward as soon as the tail is across and the wire is back, then back to his spot
     const tClearFwd = Math.max(gp.t, tTail + 0.5, tRetract + RETRACT_S - 2)
@@ -792,12 +806,18 @@ export function buildRecovery(w: World): PatternEntity[] {
     gp.walkTo(gpPre, RUN_SPEED)
     gp.act('watch', 171)
     gpFreeAt = tGreen
+    lastLanding = {
+      ...approach, kind: 'trap', wire: R.wire, engage: tEngage,
+      hungAt: hung ? tRunnerIn : undefined, wireClear: tWireClear, retract: tRetract,
+      reset: tRetract + RETRACT_S, tailClear: tTail, green: tGreen,
+    }
+    recovery.push(lastLanding)
     eq.deck(tGreen, 'green')
     agoActs.add(tGreen, tGreen + 2, 'direct')
 
     // -- hook runner(s): sprint in after the stop, WIRE CLEAR, RETRACT, sprint back (§5.3 steps 15-17) ------------------
     runnerA.holdUntil(tStop + RUNNER_GO_AFTER_STOP)
-    runnerA.walkTo(hookPos, RUN_SPEED)
+    runnerA.walkTo(hookPos, HOOK_RUN_SPEED)
     runnerA.act('check', headingTo(hookPos, tailOf(stop)))
     runnerA.holdUntil(tWireClear)
     runnerA.act('direct', headingTo(hookPos, post)) // WIRE CLEAR to the gear puller (vertical arm)
@@ -809,13 +829,13 @@ export function buildRecovery(w: World): PatternEntity[] {
     if (hung) {
       const posB = offset(stop, stop.heading, -HOOK_AFT - 6, -7)
       runnerB.holdUntil(tStop + RUNNER_GO_AFTER_STOP + 3)
-      runnerB.walkTo(posB, RUN_SPEED)
+      runnerB.walkTo(posB, HOOK_RUN_SPEED)
       runnerB.act('check', headingTo(posB, tailOf(stop)))
       runnerB.holdUntil(tWireClear)
       runnerB.walkTo(ST.hookRunnerB!, RUN_SPEED)
       runnerB.act('watch', -150)
       log.add(tRunnerIn, 'crew', `Hung wire on ${R.modex}: "Hook down, pull back, hook up."`, {
-        focus: tailOf(stop),
+        focus: tailOf(stop), chapter: 'hung-wire', aircraftId: R.modex,
         detail: 'The pendant has not dropped out of the hook. The hook runner signals the pilot through the gear puller to lower the hook and roll back, a second runner joins, and the wire is cleared. Every second here is a second the landing area stays foul.',
       })
     }
@@ -849,58 +869,70 @@ export function buildRecovery(w: World): PatternEntity[] {
       }
     }
 
-    // -- Box director -------------------------------------------------------------------------------------------
-    const tBoxIn = firstTime(ab.kf, iBox, p => p.x > BOX_ENTRY.x - 10)
-    const viaBox = !sideHold && Number.isFinite(tBoxIn)
-    let boxItem: ActItem | undefined
-    if (viaBox) {
-      boxItem = boxActs.add(tBoxIn, tBoxArrive + HANDOFF_PAUSE, 'direct')
-      ab.handTo(boxDir.id, tBoxIn)
-    }
+    // Hand over as the nose enters the Box, or as the pilot leaves the de-arm
+    // stop for the side hold. A waiting pilot stays with that lane's director.
+    const queue = sideHold ? sideActs : boxActs
+    const tReceive = sideHold ? tB : firstTime(ab.kf, iBox, p => p.x >= BOX_ENTRY.x - HALF_LEN)
+    if (!Number.isFinite(tReceive)) throw new Error(`recovery: ${R.modex} missed its director handoff`)
+    const receive = poseAt(ab.kf, tReceive)
+    queue.add(tReceive, tBoxArrive, 'direct', headingTo(queue.b.pos, receive))
+    ab.handTo(queue.b.id, tReceive)
 
-    // -- Fly 2 director: from the foul line to the de-arm stop / the Box; hands off to the Box director at the Box entry
-    const tFly2End = viaBox ? tBoxIn : R.armed ? tDearm1 + 6 : tBoxArrive - 8
-    fly2Acts.add(tAcross, Math.min(tFly2End, R.armed ? tDearm0 + 2 : tFly2End), 'direct', headingTo(FLY2_DIRECTOR, poseAt(ab.kf, tAcross)))
-    if (R.armed && tDearm1 - 4 < tFly2End) fly2Acts.add(tDearm1 - 4, Math.min(tDearm1 + 6, tFly2End), 'direct')
-    if (viaBox) fly2Acts.add(tFly2End, tFly2End + 2, 'pass', headingTo(FLY2_DIRECTOR, BOX_DIRECTOR))
+    fly2Acts.add(tAcross, R.armed ? tDearm0 + 2 : tReceive, 'direct', headingTo(FLY2_DIRECTOR, crossing))
+    if (R.armed) fly2Acts.add(tB - 4, tReceive, 'direct', headingTo(FLY2_DIRECTOR, goal))
+    fly2Acts.add(tReceive, tReceive + 1.5, 'pass', headingTo(FLY2_DIRECTOR, queue.b.pos))
+    if (sideHold) {
+      log.add(tReceive, 'taxi', `${R.modex} moves aside to keep the bow route open`, {
+        focus: SIDE_HOLD, chapter: 'side-hold', aircraftId: R.modex,
+        detail: 'A later arrival needs the parking spot one row farther forward. The side hold director takes this jet so the Fly 2 director can guide the next arrival.',
+      })
+    }
 
     // -- events --------------------------------------------------------------------------------------------------
     const stopFocus = { x: stop.x, y: stop.y }
-    const isLast = T === lastTrapT
+    const isLast = landed.size === roster.length
     log.add(T, 'trap', `Trap ${trapNo} — ${R.modex} catches the ${R.wire}-wire${R.tanker ? ' (recovery tanker, last aboard)' : ''}`, {
-      focus: stopFocus,
+      focus: stopFocus, aircraftId: R.modex,
       narration: trapNo === 1 ? 'first-trap' : isLast ? 'tanker-last' : undefined,
-      detail: `${typeName(R)}, ${R.squadron}. Throttles to MIL at touchdown in case the hook misses; the wire stops the jet in about 2 s over about 315 ft. It will taxi to bow slot ${R.slot}.`,
+      detail: `${typeName(R)}, ${R.squadron}. Throttles to MIL at touchdown in case the hook misses; the wire stops the jet in about 2 s over about 315 ft. It will taxi to bow slot ${slot}.`,
     })
     if (trapNo === 1) {
-      log.add(tOff, 'crew', 'Gear puller: hook up, off brakes, hard right turn, fold wings', {
-        focus: stopFocus,
+      log.add(tOff, 'crew', 'Hook up, off brakes. The gear puller signals a hard right turn.', {
+        focus: stopFocus, aircraftId: R.modex,
         detail: 'The landing-area director stands at the pilot\'s one o\'clock, gives hook up and brakes, then turns the jet hard right toward the foul line. The wings fold on the move; the tail must clear the foul line within about 30 s.',
       })
+      log.add(tAcross, 'crew', `The gear puller hands ${R.modex} to the Fly 2 director`, {
+        focus: crossing, chapter: 'handoff', aircraftId: R.modex,
+        detail: 'The pilot follows the pointing arm to the next director. The nose is across the stripe, but the tail is still inside the landing area.',
+      })
       log.add(tGreen, 'deck', 'Clear deck forward. The landing area is clear for the next jet.', {
-        focus: gpPre,
+        focus: gpPre, chapter: 'release', aircraftId: R.modex,
         detail: 'Tail across the foul line, wire retracted and re-tensioned: the gear puller signals clear deck forward and the arresting gear officer turns the deck green.',
       })
     }
 
     // -- the bow: queue behind other jets, spin, push back, chock and chain -----------------------------------------
-    const job: BowJob = { R, ab, after: later?.modex, boxItem }
+    const job: BowJob = { slot, ab, after: later, queue }
     if (job.after) pending.set(job.after, job)
     else {
       bowFree = bowLeg(job, bowFree)
-      const waiting = pending.get(R.modex)
+      const waiting = pending.get(slot)
       if (waiting) {
-        pending.delete(R.modex)
+        pending.delete(slot)
         bowFree = bowLeg(waiting, bowFree)
       }
     }
+  }
+  if (landed.size !== roster.length) {
+    const missing = roster.filter(r => !landed.has(r.modex)).map(r => r.modex)
+    throw new Error(`recovery: reserve another approach for ${missing.join(', ')}`)
   }
   if (pending.size) throw new Error('recovery: a jet is waiting for a slot that never fills')
 
   // ---- the bow leg for one jet ---------------------------------------------------------------------------------
   function bowLeg(job: BowJob, free: number): number {
-    const { R, ab } = job
-    const s = slotOf(R.slot)
+    const { slot, ab } = job
+    const s = slotOf(slot)
     const slotPose: Pose = { x: s.x, y: s.y, heading: 180 }
     const arrHdg = s.y > 10 ? 12 : s.y < -10 ? -12 : 0
     const spin: Pose = { x: s.x - SPIN_BACK, y: s.y, heading: arrHdg }
@@ -940,18 +972,15 @@ export function buildRecovery(w: World): PatternEntity[] {
 
     // Fly 1 bow director: forward of the Box, on the side away from the jet's turn, until the spot director has it
     const standBow = rel(BOX_EXIT, 40, s.y < -10 ? DIRECTOR_SIDE : -DIRECTOR_SIDE)
-    const bd = bowDir.t + dist(bowDir.pos, standBow) / WALK_SPEED <= tGo - 2 ? bowDir : w.pools.take('director', 1, standBow, tGo - 2, 8, 'Fly 1 bow director')
-    bd.arriveAt(standBow, Math.max(bd.t + dist(bd.pos, standBow) / WALK_SPEED, tGo - 2))
+    const bd = bowDir.t + walkDistance(bowDir.pos, standBow) / WALK_SPEED <= tGo - 2 ? bowDir : w.pools.take('director', 1, standBow, tGo - 2, 8, 'Fly 1 bow director')
+    bd.arriveAt(standBow, Math.max(bd.t + walkDistance(bd.pos, standBow) / WALK_SPEED, tGo - 2))
     bd.act('direct', headingTo(standBow, ab.pose))
     bd.holdUntil(tMeet + HANDOFF_PAUSE)
     bd.act('pass', headingTo(standBow, standSpot))
     bd.holdUntil(bd.t + 2)
     bd.act('watch')
-    // control: Box director (or the Fly 2 director for a side hold) -> bow director as the jet leaves, -> spot director at the spin point
-    if (job.boxItem) {
-      job.boxItem.t1 = Math.max(job.boxItem.t1, tGo)
-      boxActs.add(tGo, tGo + 2, 'pass', headingTo(BOX_DIRECTOR, standBow))
-    }
+    // The jet waits under observation until the bow director can take it.
+    job.queue.add(tGo, tGo + 2, 'pass', headingTo(job.queue.b.pos, standBow))
     ab.handTo(bd.id, tGo)
     ab.handTo('__spot__', tMeet + HANDOFF_PAUSE)
     if (bd === bowDir) {
@@ -964,16 +993,17 @@ export function buildRecovery(w: World): PatternEntity[] {
     // and come in along the starboard deck edge and down the row gap.
     const gapX = s.x + (s.x > 1050 ? 22 : 31.5)
     const edgeY = (x: number) => 65 - (Math.max(850, x) - 850) * (23 / 242) - 4
+    const edge = { x: gapX, y: edgeY(gapX) }
     const approach = (b: CrewBuilder, to: Vec2, tArrive: number): void => {
-      const edge = { x: gapX, y: edgeY(gapX) }
-      const d = dist(b.pos, edge) + dist(edge, to)
+      const d = walkDistance(b.pos, edge) + walkDistance(edge, to)
       b.holdUntil(Math.max(b.t, tArrive - d / WALK_SPEED))
       b.walkTo(edge)
       b.walkTo(to)
     }
 
-    // spot director
-    const sd = w.pools.take('director', 1, standSpot, tGo, 8, 'Spot director, Fly 1')
+    // Book the spot director for the full walk via the row gap.
+    const edgeDeadline = tGo - walkDistance(edge, standSpot) / WALK_SPEED
+    const sd = w.pools.take('director', 1, edge, edgeDeadline, 8, 'Spot director, Fly 1')
     approach(sd, standSpot, tGo)
     sd.act('direct', headingTo(standSpot, spin))
     const spotHand = ab.control.find(c => c.director === '__spot__')
@@ -1033,7 +1063,7 @@ export function buildRecovery(w: World): PatternEntity[] {
     // the plane captain takes the jet once the tractor is off the nose (§5.3 step 24)
     const pcAt = rel(slotPose, 24, -11)
     const pcWait = { x: s.x + 18, y: s.y - 16.5 }
-    const pc = w.pools.take('plane-captain', 1, pcWait, tGo, 10, `Plane captain, ${R.modex}`)
+    const pc = w.pools.take('plane-captain', 1, pcWait, tGo, 10, `Plane captain, ${ab.modex}`)
     approach(pc, pcWait, tGo)
     pc.act('watch', headingTo(pcWait, slotPose))
     pc.holdUntil(tSlot + 5)
@@ -1047,28 +1077,35 @@ export function buildRecovery(w: World): PatternEntity[] {
   }
 
   // ---- flush the static crews' actions ------------------------------------------------------------------------
-  for (const a of [lsoCtl, agoActs, agEdgeActs, fly2Acts, boxActs]) a.flush()
+  for (const a of [lsoCtl, agoActs, agEdgeActs, fly2Acts, boxActs, sideActs]) a.flush()
 
   eq.deck(T_RECOVERY_COMPLETE, 'red')
   log.add(T_RECOVERY_COMPLETE, 'phase', 'Recovery complete.', {
-    narration: 'recovery-complete',
     detail: 'Twelve aboard. The last jets are still taxiing to the bow and being chained; the deck goes red and the Handler starts the respot for the next event.',
   })
 
-  return buildPattern(passes)
+  // The voice clip describes a fully parked bow, several moves after the last trap.
+  const parked = Math.max(...roster.map(r => w.aircraft.get(r.modex)!.t))
+  log.add(Math.ceil(parked), 'info', 'All twelve aircraft are parked and chained on the bow.', {
+    focus: BOX_EXIT, narration: 'recovery-complete',
+  })
+
+  return { pattern: buildPattern(passes, roster), recovery }
 }
 
 // ---- pattern inset (§5.2) ---------------------------------------------------------------------------------
 
 type Leg = PatternKeyframe['leg']
 
-function buildPattern(passes: Pass[]): PatternEntity[] {
+function buildPattern(passes: Pass[], roster: readonly RecoveryJet[]): PatternEntity[] {
   const out: PatternEntity[] = []
   const rad = (d: number) => (d * Math.PI) / 180
   const fin = { x: Math.cos(rad(FINAL_DEG)), y: Math.sin(rad(FINAL_DEG)) }
-  const grooveStart: Vec2 = { x: RAMP_NM.x - GROOVE_NM * fin.x, y: RAMP_NM.y - GROOVE_NM * fin.y }
+  const onFinal = (nm: number) => ({ x: RAMP_NM.x - nm * fin.x, y: RAMP_NM.y - nm * fin.y })
+  const grooveStart = onFinal(GROOVE_NM)
+  const half = onFinal(DECISION_NM)
 
-  RECOVERY.forEach((R, idx) => {
+  roster.forEach((R, idx) => {
     const track: PatternKeyframe[] = []
     const push = (t: number, p: Vec2, alt: number, leg: Leg) => {
       const last = track[track.length - 1]
@@ -1085,7 +1122,7 @@ function buildPattern(passes: Pass[]): PatternEntity[] {
     const arc = (n: number, f: (u: number) => Vec2) => Array.from({ length: n + 1 }, (_, i) => f(i / n))
 
     /** downwind, the 180, the 90 and the groove, ending at touchdown T */
-    const finalLegs = (T: number) => {
+    const finalLegs = ({ T, kind }: Pass) => {
       pathLeg([{ x: BREAK_POINT.x, y: DOWNWIND_Y }, { x: ABEAM_X, y: DOWNWIND_Y }], T - P_DOWNWIND, T - P_ABEAM, ALT.pattern, ALT.pattern, 'downwind')
       // the 180: quarter ellipse from abeam (heading aft) to the ninety (heading starboard)
       const cy = (DOWNWIND_Y + grooveStart.y) / 2
@@ -1095,8 +1132,10 @@ function buildPattern(passes: Pass[]): PatternEntity[] {
       // the 90 to the groove: quarter ellipse to the final bearing
       const a2 = grooveStart.x - NINETY_X
       const b2 = grooveStart.y - cy
-      pathLeg(arc(8, u => ({ x: grooveStart.x - a2 * Math.cos((u * Math.PI) / 2), y: cy + b2 * Math.sin((u * Math.PI) / 2) })), T - P_NINETY, T - P_GROOVE, ALT.ninety, ALT.wake, 'ninety')
-      pathLeg([grooveStart, RAMP_NM], T - P_GROOVE, T, ALT.wake, 0, 'groove')
+      pathLeg(arc(8, u => ({ x: grooveStart.x - a2 * Math.cos((u * Math.PI) / 2), y: cy + b2 * Math.sin((u * Math.PI) / 2) })), T - P_NINETY, T - P_GROOVE, ALT.ninety, GROOVE_ALT, 'ninety')
+      pathLeg([grooveStart, half], T - P_GROOVE, T - DECISION_LEAD, GROOVE_ALT, ALT.decision, 'groove')
+      const waveoff = kind === 'waveoff'
+      pathLeg([half, RAMP_NM], T - DECISION_LEAD, T, ALT.decision, waveoff ? 380 : 0, waveoff ? 'waveoff' : 'groove')
     }
 
     const mine = passes.filter(p => p.R === R).sort((a, b) => a.T - b.T)
@@ -1105,7 +1144,7 @@ function buildPattern(passes: Pass[]): PatternEntity[] {
 
     // overhead stack: left-hand circle, jets spread round it
     const tLeave = first.T - P_LEAVE_STACK
-    const phi0 = Math.PI / 2 + (idx / RECOVERY.length) * Math.PI * 2
+    const phi0 = Math.PI / 2 + (idx / roster.length) * Math.PI * 2
     const stackAt = (t: number): Vec2 => {
       const phi = phi0 - ((t - STACK_START) / STACK_ORBIT_S) * Math.PI * 2
       return { x: STACK_CENTRE.x + STACK_R * Math.cos(phi), y: STACK_CENTRE.y + STACK_R * Math.sin(phi) }
@@ -1122,7 +1161,7 @@ function buildPattern(passes: Pass[]): PatternEntity[] {
     const rB = (BREAK_POINT.y - DOWNWIND_Y) / 2
     const cB = { x: BREAK_POINT.x, y: BREAK_POINT.y - rB }
     pathLeg(arc(10, u => ({ x: cB.x + rB * Math.sin(u * Math.PI), y: cB.y + rB * Math.cos(u * Math.PI) })), first.T - P_BREAK, first.T - P_DOWNWIND, ALT.initial, ALT.pattern, 'break')
-    finalLegs(first.T)
+    finalLegs(first)
 
     for (let k = 1; k < mine.length; k++) {
       const prev = mine[k - 1]!
@@ -1132,8 +1171,8 @@ function buildPattern(passes: Pass[]): PatternEntity[] {
       const r = (up.y - DOWNWIND_Y) / 2
       const c = { x: up.x, y: up.y - r }
       const turn = arc(10, u => ({ x: c.x + r * Math.sin(u * Math.PI), y: c.y + r * Math.cos(u * Math.PI) }))
-      pathLeg([RAMP_NM, ...turn, { x: BREAK_POINT.x, y: DOWNWIND_Y }], prev.T, next.T - P_DOWNWIND, 0, ALT.pattern, 'bolter')
-      finalLegs(next.T)
+      pathLeg([RAMP_NM, ...turn, { x: BREAK_POINT.x, y: DOWNWIND_Y }], prev.T, next.T - P_DOWNWIND, prev.kind === 'waveoff' ? 380 : 0, ALT.pattern, prev.kind === 'waveoff' ? 'waveoff' : 'bolter')
+      finalLegs(next)
     }
     const lastPass = mine[mine.length - 1]!
     push(lastPass.T + 0.01, RAMP_NM, 0, 'none')

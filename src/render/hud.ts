@@ -1,5 +1,6 @@
 // Lane F: on-canvas HUD. Cat tags (replacing the plain "cat N" deck labels), BOLTER / WAVE OFF callouts, scale bar.
 // Everything here is a pure function of the Frame (sim t, camera, fx index), so scrubbing is exact.
+import { freeRect } from './scope'
 import type { Frame, CatId, CatStatus, CatWord } from './frame'
 import { sstep } from './frame'
 import type { DeckGeometry } from '../data/deckTypes'
@@ -43,6 +44,8 @@ export function drawCatTags(f: Frame, g: DeckGeometry): void {
     const st: CatStatus = catStatusAt(f.fxi, f.jets, f.eq, f.t, c.id as CatId)
     const head = `cat ${c.id}`
     let word: CatWord | null = st.word
+    // During recovery the tail and wire callouts occupy the waist tracks.
+    if (word === 'SECURED' && f.eq.deck !== 'red') continue
     if (word === 'SAFE' && !shotNear(f, c.id as CatId)) word = null
     const segs: { text: string; color: string }[] = [{ text: head, color: ink }]
     if (word) {
@@ -118,18 +121,19 @@ export function drawCallouts(f: Frame): void {
     const tw = spacedWidth(ctx, it.word, spacing)
     ctx.fillStyle = it.color
     const m = CALLOUT_MARGIN
+    const { x1: right, y0: top, y1: bottom } = freeRect(f)
     // clear the airframe: at close zoom the jet is bigger than the nominal 24 px offset
     const L = SILHOUETTES[js?.a.type ?? 'FA18E'].length
     const off = Math.max(24, 0.5 * L * cam.zoom + 10)
     let x = p.x + off
     let y = p.y - off
     let leader = off > 40
-    if (p.x < m || p.x > cam.w - m || p.y < m || p.y > cam.h - m) {
+    if (p.x < m || p.x > right - m || p.y < top + m || p.y > bottom - m) {
       // a wave-off is called while the jet is still out behind the ramp: keep the word on screen where the line
       // from the screen centre to the jet leaves the viewport, with an arrow pointing at the jet
-      const ox = cam.w / 2, oy = cam.h / 2
+      const ox = right / 2, oy = (top + bottom) / 2
       const dx = p.x - ox, dy = p.y - oy
-      const k = Math.min(dx !== 0 ? (cam.w / 2 - m) / Math.abs(dx) : Infinity, dy !== 0 ? (cam.h / 2 - m - fontPx) / Math.abs(dy) : Infinity)
+      const k = Math.min(dx !== 0 ? (ox - m) / Math.abs(dx) : Infinity, dy !== 0 ? (oy - top - m - fontPx) / Math.abs(dy) : Infinity)
       const qx = ox + dx * k, qy = oy + dy * k
       const towardLeft = dx < 0
       ctx.save()
@@ -145,8 +149,8 @@ export function drawCallouts(f: Frame): void {
       y = qy + fontPx * 0.36
       leader = false
     }
-    x = Math.min(cam.w - m - tw, Math.max(m, x))
-    y = Math.min(cam.h - m, Math.max(m + fontPx, y))
+    x = Math.min(right - m - tw, Math.max(m, x))
+    y = Math.min(bottom - m, Math.max(top + m + fontPx, y))
     if (leader) {
       // 1 px leader from the text's lower-left corner back to the jet's screen point
       ctx.beginPath()

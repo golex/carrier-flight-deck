@@ -69,17 +69,19 @@ export const PARKED: { slot: string; type: AircraftType; modex: string; squadron
   { slot: 'SP5', type: 'FA18F', modex: '110', squadron: 'VFA-103' },
 ]
 
+/** Assign parking by actual trap order. B4C waits to let B3C fill first. */
+export const BOW_SLOTS = ['B1S', 'B1P', 'B2S', 'B2C', 'B2P', 'B3S', 'B3P', 'B4C', 'B3C', 'B4S', 'B4P', 'B5S']
+
 export interface RecoveryJet {
   type: AircraftType
   modex: string
   squadron: string
-  /** which bow slot it taxis to after the trap */
-  slot: string
   /** planned touchdown time (sim seconds) of the FIRST pass */
   touchdown: number
   /** wire caught on the successful pass (1-4) */
   wire: 1 | 2 | 3 | 4
-  outcome: 'trap' | 'bolter-then-trap' | 'waveoff-then-trap'
+  /** A skipped hook is scripted. Whether the deck is clear is evaluated at each approach. */
+  missesWire?: boolean
   /** touchdown time of the second pass if the first failed */
   secondPass?: number
   /** the hook runner finds a hung wire: extra seconds in the wires */
@@ -101,34 +103,34 @@ export const T_LAST_TRAP = T_FIRST_TRAP + 13 * TRAP_INTERVAL
 
 /** Event N-1: 11 jets plus the previous recovery tanker, which lands last. */
 export const RECOVERY: RecoveryJet[] = [
-  { type: 'FA18E', modex: '203', squadron: 'VFA-11', slot: 'B1S', touchdown: T_FIRST_TRAP, wire: 3, outcome: 'trap' },
-  { type: 'FA18F', modex: '102', squadron: 'VFA-103', slot: 'B1P', touchdown: T_FIRST_TRAP + TRAP_INTERVAL, wire: 3, outcome: 'trap', armed: true },
-  { type: 'FA18E', modex: '302', squadron: 'VFA-31', slot: 'B2S', touchdown: T_FIRST_TRAP + 2 * TRAP_INTERVAL, wire: 2, outcome: 'trap' },
-  { type: 'EA18G', modex: '502', squadron: 'VAQ-137', slot: 'B2C', touchdown: T_FIRST_TRAP + 3 * TRAP_INTERVAL, wire: 3, outcome: 'trap' },
-  { type: 'FA18E', modex: '206', squadron: 'VFA-11', slot: 'B2P', touchdown: T_FIRST_TRAP + 4 * TRAP_INTERVAL, wire: 4, outcome: 'trap', armed: true },
-  { type: 'FA18F', modex: '105', squadron: 'VFA-103', slot: 'B3S', touchdown: T_FIRST_TRAP + 5 * TRAP_INTERVAL, wire: 3, outcome: 'trap' },
-  // jet A bolters at 1190 and comes back around 2.5 min later
-  { type: 'FA18E', modex: '304', squadron: 'VFA-31', slot: 'B3C', touchdown: T_FIRST_TRAP + 6 * TRAP_INTERVAL, wire: 3, outcome: 'bolter-then-trap', secondPass: T_FIRST_TRAP + 10 * TRAP_INTERVAL },
-  { type: 'FA18E', modex: '212', squadron: 'VFA-11', slot: 'B3P', touchdown: T_FIRST_TRAP + 7 * TRAP_INTERVAL, wire: 3, outcome: 'trap', hungWire: true },
-  // jet 9 is waved off for a foul deck (jet 8's tail still across the foul line) and comes back
-  { type: 'FA18F', modex: '107', squadron: 'VFA-103', slot: 'B4S', touchdown: T_FIRST_TRAP + 7 * TRAP_INTERVAL + 35, wire: 2, outcome: 'waveoff-then-trap', secondPass: T_FIRST_TRAP + 11 * TRAP_INTERVAL, armed: true },
-  { type: 'FA18E', modex: '303', squadron: 'VFA-31', slot: 'B4C', touchdown: T_FIRST_TRAP + 9 * TRAP_INTERVAL, wire: 3, outcome: 'trap' },
-  { type: 'EA18G', modex: '505', squadron: 'VAQ-137', slot: 'B4P', touchdown: T_FIRST_TRAP + 12 * TRAP_INTERVAL, wire: 3, outcome: 'trap' },
-  { type: 'FA18E', modex: '201', squadron: 'VFA-11', slot: 'B5S', touchdown: T_FIRST_TRAP + 13 * TRAP_INTERVAL, wire: 3, outcome: 'trap', tanker: true },
+  { type: 'FA18E', modex: '203', squadron: 'VFA-11', touchdown: T_FIRST_TRAP, wire: 3 },
+  { type: 'FA18F', modex: '102', squadron: 'VFA-103', touchdown: T_FIRST_TRAP + TRAP_INTERVAL, wire: 3, armed: true },
+  { type: 'FA18E', modex: '302', squadron: 'VFA-31', touchdown: T_FIRST_TRAP + 2 * TRAP_INTERVAL, wire: 2 },
+  { type: 'EA18G', modex: '502', squadron: 'VAQ-137', touchdown: T_FIRST_TRAP + 3 * TRAP_INTERVAL, wire: 3 },
+  { type: 'FA18E', modex: '206', squadron: 'VFA-11', touchdown: T_FIRST_TRAP + 4 * TRAP_INTERVAL, wire: 4, armed: true },
+  { type: 'FA18F', modex: '105', squadron: 'VFA-103', touchdown: T_FIRST_TRAP + 5 * TRAP_INTERVAL, wire: 3 },
+  // 304 misses the wires on its first attempt
+  { type: 'FA18E', modex: '304', squadron: 'VFA-31', touchdown: T_FIRST_TRAP + 6 * TRAP_INTERVAL, wire: 3, missesWire: true, secondPass: T_FIRST_TRAP + 10 * TRAP_INTERVAL },
+  { type: 'FA18E', modex: '212', squadron: 'VFA-11', touchdown: T_FIRST_TRAP + 7 * TRAP_INTERVAL, wire: 3, hungWire: true },
+  // 107 has a reserved return slot only if the preceding trap still blocks its approach
+  { type: 'FA18F', modex: '107', squadron: 'VFA-103', touchdown: T_FIRST_TRAP + 8 * TRAP_INTERVAL, wire: 2, secondPass: T_FIRST_TRAP + 11 * TRAP_INTERVAL, armed: true },
+  { type: 'FA18E', modex: '303', squadron: 'VFA-31', touchdown: T_FIRST_TRAP + 9 * TRAP_INTERVAL, wire: 3 },
+  { type: 'EA18G', modex: '505', squadron: 'VAQ-137', touchdown: T_FIRST_TRAP + 12 * TRAP_INTERVAL, wire: 3 },
+  { type: 'FA18E', modex: '201', squadron: 'VFA-11', touchdown: T_FIRST_TRAP + 13 * TRAP_INTERVAL, wire: 3, tanker: true },
 ]
 
-/** Last trap at 1550; the Boss calls "recovery complete" once it is clear of the landing area. The last jet is chained by about 1720. */
+/** Last trap at 1550; the Boss calls "recovery complete" once it is clear of the landing area. The last jet is still taxiing at that point. */
 export const T_RECOVERY_COMPLETE = T_LAST_TRAP + 45
 export const T_RESPOT_START = 1600
-/** the respot narration waits for the recovery-complete clip to finish at 4x */
+/** the tractor briefing follows the initial respot plan */
 export const T_RESPOT_NARRATION = T_RECOVERY_COMPLETE + 70
 /** End of the scenario: the deck is respotted for Event N+1 and the cycle would repeat. */
-export const T_END = 2400
+export const T_END = 2520
 
 export const PHASES = [
   { id: 'prelaunch' as const, title: 'Man up and start', blurb: 'Plane captains start the jets, blue shirts pull chains and chocks, and the yellow shirts begin walking the launchers toward the catapults.', tStart: 0, tEnd: T_FIRST_SHOT },
   { id: 'launch' as const, title: 'Launch', blurb: 'The recovery tanker goes first. One shooter works the bow pair and another works the waist. They usually alternate cats, but Pri-Fly can change the order.', tStart: T_FIRST_SHOT, tEnd: 770 },
   { id: 'respot-recovery' as const, title: 'Clear the landing area', blurb: 'The waist catapults are secured, the arresting gear is set and manned, and the Air Boss turns the deck green.', tStart: 770, tEnd: T_FIRST_TRAP - 20 },
-  { id: 'recovery' as const, title: 'Recovery', blurb: 'Twelve traps about fifty seconds apart. Every jet that lands is clear of the foul line in under thirty seconds, or the next one is waved off.', tStart: T_FIRST_TRAP - 20, tEnd: T_RESPOT_START },
+  { id: 'recovery' as const, title: 'Recovery', blurb: 'Watch the tail cross the striped foul line. The next jet needs a clear landing area and a reset wire by the time it reaches the decision point.', tStart: T_FIRST_TRAP - 20, tEnd: T_RESPOT_START },
   { id: 'respot-launch' as const, title: 'Respot', blurb: 'Tractors tow the recovered jets off the bow into the launch spot for the next event while they are fuelled and armed.', tStart: T_RESPOT_START, tEnd: T_END },
 ]

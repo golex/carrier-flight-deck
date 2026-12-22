@@ -433,6 +433,7 @@ export function drawDeckLabels(ctx: CanvasRenderingContext2D, cam: Camera, g: De
   ctx.lineWidth = 3
   ctx.lineJoin = 'round'
   const label = (text: string, x: number, y: number) => {
+    if (x < 195 && y < 97) return // keep the title and deck flag legible on close-ups
     ctx.strokeText(text, x, y)
     ctx.fillText(text, x, y)
   }
